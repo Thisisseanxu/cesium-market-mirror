@@ -72,7 +72,7 @@ Toys 2.5.4 将轻度分级称为 `teen`，上游 API 使用 `suggestive`。镜�
 
 GitHub Actions 在 `node scripts/sync.mjs` 中同步并验证快照后，预生成常用列表、四语言详情、贴纸目录、列表配套贴纸计数、类型定义、健康检查及资源跳转规则。去重后的 JSON 位于 `public/_market-cache/<sha256>.json`，文件索引、查询条件与统计位于 `generated/static-api.json`，一起提交 Git。
 
-EdgeOne 的 `node scripts/build.mjs` 优先复用这些产物，仅作校验和路由装配；源快照、API／生成器代码、Node 版本或节能开关发生变化时，会离线重建。构建生成忽略的 `.edgeone/routes.json`，使用高级构建输出的 `has`／`missing` 查询条件直接匹配 JSON，静态规则先于 `/api/*` 函数兜底；无需修改 Toys。原生路由能力参见 [构建输出规范](https://pages.edgeone.ai/zh/document/building-output-configuration)。
+EdgeOne 的 `node scripts/build.mjs` 优先复用这些产物，仅作校验和路由装配；源快照、API／生成器代码、Node 版本或节能开关发生变化时，会离线重建。构建生成忽略的 `.edgeone/routes.json`，使用高级构建输出的 `has`／`missing` 查询条件匹配 JSON，依次执行缓存重写、`filesystem` 静态文件查找和 `/api/*` 函数兜底；无需修改 Toys。原生路由能力参见 [构建输出规范](https://pages.edgeone.ai/zh/document/building-output-configuration)。
 
 命中静态规则的响应带有 `x-market-cache: static`。搜索、未覆盖的语言／分页／参数组合、未知路由与写请求继续由函数处理；大 ZIP 下载仍由函数按原有方式拼接。配套贴纸计数也预生成，以免列表静态化后每次仍为计数调用函数。HTTP 方法、语言、类型、分级、排序、分页和标签均参与匹配；参数顺序不影响命中。
 

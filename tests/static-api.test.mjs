@@ -104,7 +104,10 @@ test('all generated responses and native conditions agree with the fallback API,
   const built = await buildProject(f.root, normal);
   assert.equal(built.staticApi.files, Object.keys(cache.files).length);
   const native = JSON.parse(await readFile(join(f.root, '.edgeone/routes.json'), 'utf8'));
-  assert.ok(native.routes.findIndex(route => route.dest?.startsWith(STATIC_API_PREFIX)) < native.routes.findIndex(route => route['server-name'] === 'edge'));
+  const filesystem = native.routes.findIndex(route => route.handle === 'filesystem');
+  assert.ok(filesystem > native.routes.findIndex(route => route.dest?.startsWith(STATIC_API_PREFIX)), 'cached rewrites run before static file lookup');
+  assert.ok(filesystem < native.routes.findIndex(route => route['server-name'] === 'edge'), 'static file lookup runs before function fallbacks');
+  assert.equal(native.routes.filter(route => route.handle === 'filesystem').length, 1, 'the platform requires one filesystem phase');
   assert.ok(native.routes.some(route => route.continue && route.headers?.['Cache-Control']?.includes('no-transform')), 'chunk cache headers survive custom routing');
 });
 

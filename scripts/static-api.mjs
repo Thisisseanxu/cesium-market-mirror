@@ -207,6 +207,7 @@ export function edgeRoutes(manifest, config = {}) {
     return { src, headers: Object.fromEntries(entry.headers.map(header => [header.key, header.value])), continue: true };
   });
   return { version: 3, routes: [...headers, ...manifest.routes,
+    { handle: 'filesystem' },
     { src: '^/api/(.*)$', 'server-name': 'edge' }, { src: '^/$', 'server-name': 'edge' },
     { src: '/.*', 'server-name': 'file' }] };
 }
