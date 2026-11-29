@@ -61,7 +61,7 @@ export async function prepareStaticApi(root, snapshot, { energySaving = ENERGY_S
     if (!Number.isSafeInteger(value) || value < 0 || value > STATIC_API_LIMITS[key]) throw new Error(`Invalid static API ${key} budget`);
   }
   const stage = join(root, '.tmp', `static-api-${randomUUID()}`);
-  await mkdir(join(stage, 'files'), { recursive: true });
+  for (const policy of ['cached', 'no-store']) await mkdir(join(stage, 'files', policy), { recursive: true });
   await mkdir(join(root, 'public'), { recursive: true });
   await mkdir(join(root, 'generated'), { recursive: true });
   const files = {};
@@ -83,7 +83,8 @@ export async function prepareStaticApi(root, snapshot, { energySaving = ENERGY_S
     let metadata;
     if (response.status === 200) {
       const sha256 = digest(text);
-      target = `${STATIC_API_PREFIX}${sha256}.json`;
+      const policy = response.headers.get('cache-control') === 'no-store' ? 'no-store' : 'cached';
+      target = `${STATIC_API_PREFIX}${policy}/${sha256}.json`;
       metadata = { sha256, sizeBytes: Buffer.byteLength(text), kind: 'api-cache' };
     }
     const has = Object.entries(params).map(([key, value]) => condition(key, value));
@@ -228,7 +229,10 @@ function compactRoutes(input) {
 }
 
 export function edgeRoutes(manifest, config = {}) {
-  return { version: 3, routes: [{ handle: 'filesystem' }, ...compactRoutes(manifest.routes),
+  const routes = compactRoutes(manifest.routes).map(({ headers, ...route }) => route.dest ? route
+    : { ...route, headers: { Location: headers.Location } });
+  return { version: 3, routes: [...routes.filter(route => route.status === 302),
+    { handle: 'filesystem' }, ...routes.filter(route => route.dest),
     { src: '^/api/(.*)$', 'server-name': 'edge' }, { src: '^/$', 'server-name': 'edge' }],
   conf: { headers: config.headers ?? [], redirects: [], caches: [],
     ...Object.fromEntries(['buildCommand', 'installCommand', 'outputDirectory', 'nodeVersion']

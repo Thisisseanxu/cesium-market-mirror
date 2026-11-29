@@ -70,9 +70,9 @@ Toys 2.5.4 将轻度分级称为 `teen`，上游 API 使用 `suggestive`。镜�
 
 ## 预生成 API 与节能模式
 
-GitHub Actions 在 `node scripts/sync.mjs` 中同步并验证快照后，预生成常用列表、四语言详情、贴纸目录、列表配套贴纸计数、类型定义、健康检查及资源跳转规则。去重后的 JSON 位于 `public/_market-cache/<sha256>.json`，文件索引、查询条件与统计位于 `generated/static-api.json`，一起提交 Git。
+GitHub Actions 在 `node scripts/sync.mjs` 中同步并验证快照后，预生成常用列表、四语言详情、贴纸目录、列表配套贴纸计数、类型定义、健康检查及资源跳转规则。去重后的 JSON 位于 `public/_market-cache/{cached,no-store}/<sha256>.json`，按 API 缓存策略分目录；文件索引、查询条件与统计位于 `generated/static-api.json`，一起提交 Git。
 
-EdgeOne 的 `node scripts/build.mjs` 优先复用这些产物，仅作校验和路由装配；源快照、API／生成器代码、Node 版本或节能开关发生变化时，会离线重建。构建生成忽略的 `.edgeone/routes.json`，保留 CLI 的配置字段，依次执行 `filesystem` 静态文件查找、使用 `has`／`missing` 查询条件的缓存 API 重写和 `/api/*` 函数兜底；内容相同且仅一个查询条件不同的规则会合并，降低原生配置大小，无需修改 Toys。原生路由能力参见 [构建输出规范](https://pages.edgeone.ai/zh/document/building-output-configuration)。
+EdgeOne 的 `node scripts/build.mjs` 优先复用这些产物，仅作校验和路由装配；源快照、API／生成器代码、Node 版本或节能开关发生变化时，会离线重建。构建生成忽略的 `.edgeone/routes.json`，保留 CLI 的配置字段，依次执行重定向、`filesystem` 静态文件查找、使用 `has`／`missing` 查询条件的缓存 API 重写和 `/api/*` 函数兜底；内容相同且仅一个查询条件不同的规则会合并，降低原生配置大小。API 响应头通过重写后的缓存目录配置，常用列表维持 60 秒客户端缓存、300 秒共享缓存，健康检查等保留 `no-store`，无需修改 Toys。原生路由能力参见 [构建输出规范](https://pages.edgeone.ai/zh/document/building-output-configuration)。
 
 命中静态规则的响应带有 `x-market-cache: static`。搜索、未覆盖的语言／分页／参数组合、未知路由与写请求继续由函数处理；大 ZIP 下载仍由函数按原有方式拼接。配套贴纸计数也预生成，以免列表静态化后每次仍为计数调用函数。HTTP 方法、语言、类型、分级、排序、分页和标签均参与匹配；参数顺序不影响命中。
 

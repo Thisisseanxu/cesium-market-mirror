@@ -14,6 +14,8 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const normal = { energySaving: false };
 const request = (path, method = 'GET') => new Request('https://mirror.invalid' + path, { method });
 const canonical = (category, params = {}) => `/api/${category}?` + new URLSearchParams({ lang: 'zh-Hans', sort: 'updated', page: '1', pageSize: '24', ...params });
+const cacheNames = async root => (await readdir(join(root, 'public', '_market-cache'), { recursive: true }))
+  .filter(name => name.endsWith('.json')).map(name => name.replaceAll('\\', '/')).sort();
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'forge-static-api-'));
@@ -105,7 +107,8 @@ test('all generated responses and native conditions agree with the fallback API,
   assert.equal(built.staticApi.files, Object.keys(cache.files).length);
   const native = JSON.parse(await readFile(join(f.root, '.edgeone/routes.json'), 'utf8'));
   const filesystem = native.routes.findIndex(route => route.handle === 'filesystem');
-  assert.equal(filesystem, 0, 'static file lookup precedes API routing, as in the CLI output');
+  assert.ok(native.routes.slice(0, filesystem).every(route => route.status === 302 && route.headers.Location), 'redirects run in the preprocessing phase');
+  assert.ok(filesystem < native.routes.findIndex(route => route.dest?.startsWith(STATIC_API_PREFIX)), 'static file lookup precedes API rewrites');
   assert.ok(native.routes.findIndex(route => route.dest?.startsWith(STATIC_API_PREFIX)) < native.routes.findIndex(route => route['server-name'] === 'edge'));
   assert.equal(native.routes.filter(route => route.handle === 'filesystem').length, 1, 'the platform requires one filesystem phase');
   assert.deepEqual(native.conf.headers, JSON.parse(await readFile(join(f.root, 'edgeone.json'), 'utf8')).headers, 'the final output retains the CLI configuration envelope');
@@ -117,7 +120,12 @@ test('all generated responses and native conditions agree with the fallback API,
   for (const route of cache.routes) {
     const matched = matchStaticRoute(routeRequest(route), compact);
     assert.equal(matched?.dest, route.dest);
-    assert.deepEqual(matched?.headers, route.headers);
+    assert.equal(matched?.status, route.status);
+    if (route.dest) {
+      const policy = route.headers['cache-control'] === 'no-store' ? 'no-store' : 'cached';
+      assert.ok(matched.dest.startsWith(STATIC_API_PREFIX + policy + '/'));
+      assert.equal(matched.headers, undefined, 'file headers are configured by rewritten destination');
+    } else assert.equal(matched.headers.Location, route.headers.Location);
   }
   for (const path of [canonical('mods', { query: 'needle-26' }), canonical('mods', { tag: 'unknown' }),
     canonical('mods', { origin: 'official' }), canonical('resources', { hosted: 'false' }),
@@ -169,7 +177,7 @@ test('energy saving generates no tagged lists, ignores search/tag in static and 
   assert.equal(data.items.length, 7);
   assert.equal(data.page, 2);
   assert.equal((await handleRequest(request('/api/health'), f.snapshot, { energySaving: true }).json()).energySaving, true);
-  assert.deepEqual((await readdir(join(f.root, 'public', '_market-cache'))).sort(), Object.keys(cache.files).map(url => url.slice(STATIC_API_PREFIX.length)).sort());
+  assert.deepEqual(await cacheNames(f.root), Object.keys(cache.files).map(url => url.slice(STATIC_API_PREFIX.length)).sort());
   await validateBuild(f.root, { energySaving: true });
   await buildProject(f.root, normal); // Restoring normal mode needs no upstream access.
   const restored = JSON.parse(await readFile(join(f.root, 'generated/static-api.json'), 'utf8'));
@@ -202,7 +210,7 @@ test('build reuses current Actions output and rejects corruption/staleness; boun
   assert.equal(matchStaticRoute(request(canonical('mods')), limited.routes), undefined);
   await validateBuild(f.root, normal);
   const native = edgeRoutes(limited);
-  assert.deepEqual(native.routes[0], { handle: 'filesystem' });
+  assert.deepEqual(native.routes.find(route => route.handle), { handle: 'filesystem' });
   assert.ok(native.routes.slice(-2).every(route => route['server-name'] === 'edge'));
 });
 
@@ -214,7 +222,7 @@ test('failed cache-index publication restores the previous complete JSON directo
   await rename(manifest, backup);
   await mkdir(manifest); // A directory cannot be replaced by the next index file.
   await assert.rejects(prepareStaticApi(f.root, f.snapshot, { energySaving: true }));
-  assert.deepEqual((await readdir(join(f.root, 'public/_market-cache'))).sort(), Object.keys(cache.files).map(url => url.slice(STATIC_API_PREFIX.length)).sort());
+  assert.deepEqual(await cacheNames(f.root), Object.keys(cache.files).map(url => url.slice(STATIC_API_PREFIX.length)).sort());
   for (const [url, file] of Object.entries(cache.files)) assert.equal(hash(await readFile(join(f.root, 'public', url))), file.sha256);
   await rmdir(manifest);
   await rename(backup, manifest);

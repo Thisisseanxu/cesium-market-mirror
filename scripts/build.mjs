@@ -102,7 +102,7 @@ export async function validateBuild(root, { limits: customLimits = {}, energySav
     requireValue(entries.length <= STATIC_API_LIMITS.files && bytes <= STATIC_API_LIMITS.bytes
       && staticApi.stats?.bytes === bytes && staticApi.stats?.files === entries.length
       && staticApi.stats?.routes === staticApi.routes.length, 'Static API cache exceeds its budget or has invalid statistics');
-    for (const [url, file] of entries) requireValue(url === `${STATIC_API_PREFIX}${file.sha256}.json`
+    for (const [url, file] of entries) requireValue(['cached', 'no-store'].some(policy => url === `${STATIC_API_PREFIX}${policy}/${file.sha256}.json`)
       && file.kind === 'api-cache', `Invalid static API asset: ${url}`);
     for (const route of staticApi.routes) {
       requireValue(typeof route.src === 'string' && Array.isArray(route.methods) && route.methods.length === 2
