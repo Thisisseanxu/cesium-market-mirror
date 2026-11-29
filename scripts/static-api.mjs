@@ -199,15 +199,36 @@ export async function prepareStaticApi(root, snapshot, { energySaving = ENERGY_S
   }
 }
 
+// Combine only rules whose response and every other condition are identical.
+// Each merge preserves the complete set of accepted query combinations.
+function compactRoutes(input) {
+  let routes = input;
+  let previous;
+  do {
+    previous = routes.length;
+    for (const key of ['lang', 'sort', 'pageSize', 'page', 'type', 'rating', 'tag', 'modIds', 'version']) {
+      const groups = new Map();
+      for (const route of routes) {
+        const index = route.has?.findIndex(field => field.key === key) ?? -1;
+        const value = route.has?.[index]?.value;
+        const signature = index < 0 || !value?.startsWith('^(?:') || !value.endsWith(')$') ? Symbol()
+          : JSON.stringify({ ...route, has: route.has.map((field, i) => i === index ? { ...field, value: '*' } : field) });
+        if (!groups.has(signature)) groups.set(signature, []);
+        groups.get(signature).push(route);
+      }
+      routes = [...groups.values()].map(group => {
+        const route = group[0];
+        if (group.length === 1) return route;
+        const alternatives = [...new Set(group.map(item => item.has.find(field => field.key === key).value.slice(4, -2)))];
+        return { ...route, has: route.has.map(field => field.key === key ? { ...field, value: `^(?:${alternatives.join('|')})$` } : field) };
+      });
+    }
+  } while (routes.length < previous);
+  return routes;
+}
+
 export function edgeRoutes(manifest, config = {}) {
-  const headers = (config.headers ?? []).map(entry => {
-    const source = entry.source;
-    if (typeof source !== 'string' || !source.startsWith('/') || source.split('*').length > 2) throw new Error('Unsupported static header source');
-    const src = '^' + source.split('*').map(escapeRegex).join('(.*)') + '$';
-    return { src, headers: Object.fromEntries(entry.headers.map(header => [header.key, header.value])), continue: true };
-  });
-  return { version: 3, routes: [...headers, ...manifest.routes,
-    { handle: 'filesystem' },
+  return { version: 3, routes: [{ handle: 'filesystem' }, ...compactRoutes(manifest.routes),
     { src: '^/api/(.*)$', 'server-name': 'edge' }, { src: '^/$', 'server-name': 'edge' }],
   conf: { headers: config.headers ?? [], redirects: [], caches: [],
     ...Object.fromEntries(['buildCommand', 'installCommand', 'outputDirectory', 'nodeVersion']
