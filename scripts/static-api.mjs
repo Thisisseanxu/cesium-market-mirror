@@ -1,0 +1,226 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, writeFile, rename, rm, lstat } from 'node:fs/promises';
+import { join, resolve, sep } from 'node:path';
+import { handleRequest } from '../src/api.js';
+import { ENERGY_SAVING } from '../src/settings.js';
+
+export const STATIC_API_PREFIX = '/_market-cache/';
+export const STATIC_API_LIMITS = Object.freeze({ bytes: 8 * 1024 * 1024, files: 900, routes: 2048, routeBytes: 1024 * 1024 });
+const LANGUAGES = ['zh-Hans', 'zh-Hant', 'en', 'ja'];
+const digest = value => createHash('sha256').update(value).digest('hex');
+const escapeRegex = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const condition = (key, value) => ({ type: 'query', key, ...(value === undefined ? {} : { value: `^(?:${escapeRegex(value)})$` }) });
+const pathRegex = path => `^${escapeRegex(path)}/*$`;
+
+export async function staticApiSource(snapshot, energySaving) {
+  const sources = await Promise.all(['./static-api.mjs', '../src/api.js', '../src/download.js', '../src/settings.js']
+    .map(async file => Buffer.from((await readFile(new URL(file, import.meta.url), 'utf8')).replace(/\r\n/g, '\n'))));
+  return { snapshotHash: digest(JSON.stringify(snapshot)), generatorHash: digest(Buffer.concat([...sources, Buffer.from(process.versions.node)])), energySaving };
+}
+
+/** Native Source conditions, used by local preview and contract tests, never in the deployed edge function. */
+export function matchStaticRoute(request, routes) {
+  const url = new URL(request.url);
+  const matches = field => {
+    const value = url.searchParams.get(field.key);
+    return value !== null && (field.value === undefined || new RegExp(field.value).test(value));
+  };
+  return routes.find(route => (!route.methods || route.methods.includes(request.method))
+    && new RegExp(route.src).test(url.pathname)
+    && (route.has ?? []).every(matches) && (route.missing ?? []).every(field => !matches(field)));
+}
+
+async function publishCache(root, stage, manifest) {
+  const target = join(root, 'public', STATIC_API_PREFIX.slice(1, -1));
+  const manifestFile = join(root, 'generated', 'static-api.json');
+  const previous = join(stage, 'previous');
+  let hadPrevious = false;
+  let backedUp = false;
+  let installed = false;
+  try {
+    try { await lstat(target); hadPrevious = true; } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (hadPrevious) { await rename(target, previous); backedUp = true; }
+    await rename(join(stage, 'files'), target);
+    installed = true;
+    // Keep the previous manifest until the complete replacement cache is ready.
+    const next = join(stage, 'static-api.json');
+    await writeFile(next, JSON.stringify(manifest, null, 2) + '\n');
+    await rename(next, manifestFile);
+  } catch (error) {
+    if (installed) await rm(target, { recursive: true, force: true });
+    if (backedUp) await rename(previous, target);
+    throw error;
+  }
+}
+
+/** Generate exact responses from the same API implementation as the fallback. */
+export async function prepareStaticApi(root, snapshot, { energySaving = ENERGY_SAVING, limits: overrides = {} } = {}) {
+  root = resolve(root);
+  if (typeof energySaving !== 'boolean') throw new Error('energySaving must be boolean');
+  const limits = { ...STATIC_API_LIMITS, ...overrides };
+  for (const [key, value] of Object.entries(limits)) {
+    if (!Number.isSafeInteger(value) || value < 0 || value > STATIC_API_LIMITS[key]) throw new Error(`Invalid static API ${key} budget`);
+  }
+  const stage = join(root, '.tmp', `static-api-${randomUUID()}`);
+  await mkdir(join(stage, 'files'), { recursive: true });
+  await mkdir(join(root, 'public'), { recursive: true });
+  await mkdir(join(root, 'generated'), { recursive: true });
+  const files = {};
+  const routes = [];
+  const counts = new Set();
+  const stats = { responses: 0, listVariants: 0, taggedLists: 0, detailVariants: 0, stickerBatches: 0,
+    fixedApis: 0, redirects: 0, skipped: 0, bytes: 0, files: 0, routes: 0, routeBytes: 0 };
+  const source = await staticApiSource(snapshot, energySaving);
+  async function emit(path, params, { missing = [], group, tagged = false } = {}) {
+    const url = new URL(path, 'https://static.invalid');
+    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+    const response = handleRequest(new Request(url), snapshot, { energySaving });
+    const text = await response.text();
+    const data = response.status === 200 ? JSON.parse(text) : null;
+    if (![200, 302].includes(response.status)) throw new Error(`Cannot precompute ${path}: HTTP ${response.status}`);
+    const headers = { ...Object.fromEntries(response.headers), 'x-market-cache': 'static' };
+    if (headers.location) { headers.Location = headers.location; delete headers.location; }
+    let target;
+    let metadata;
+    if (response.status === 200) {
+      const sha256 = digest(text);
+      target = `${STATIC_API_PREFIX}${sha256}.json`;
+      metadata = { sha256, sizeBytes: Buffer.byteLength(text), kind: 'api-cache' };
+    }
+    const has = Object.entries(params).map(([key, value]) => condition(key, value));
+    const route = { src: pathRegex(path), methods: ['GET', 'HEAD'],
+      ...(has.length ? { has } : {}), ...(missing.length ? { missing: missing.map(key => condition(key)) } : {}),
+      ...(target ? { dest: target, 'server-name': 'file' } : { status: 302 }), headers };
+    const routeBytes = Buffer.byteLength(JSON.stringify(route)) + 1;
+    const fresh = target && !files[target];
+    if (routes.length >= limits.routes || stats.routeBytes + routeBytes > limits.routeBytes - 16 * 1024
+      || (fresh && (stats.bytes + metadata.sizeBytes > limits.bytes || stats.files >= limits.files))) {
+      stats.skipped++;
+      return { data, cached: false };
+    }
+    if (fresh) {
+      await writeFile(join(stage, 'files', target.slice(STATIC_API_PREFIX.length)), text);
+      files[target] = metadata;
+      stats.bytes += metadata.sizeBytes;
+      stats.files++;
+    }
+    routes.push(route);
+    stats.routeBytes += routeBytes;
+    stats.responses++;
+    if (group) stats[group]++;
+    if (tagged) stats.taggedLists++;
+    return { data, cached: true };
+  }
+  async function list(category, language, { tag = '', type = '', rating = '', sort = 'updated', pageSize = 24, bare = false } = {}) {
+    const params = bare ? {} : { lang: language, sort, pageSize: String(pageSize), page: '1',
+      ...(tag ? { tag } : {}), ...(type ? { type } : {}), ...(rating ? { rating } : {}) };
+    // Do not silently ignore real filters that were not part of this precomputed response.
+    const guard = ['origin', ...(category === 'resources' ? ['hosted'] : [])];
+    if (!energySaving) { guard.push('query'); if (!tag) guard.push('tag'); }
+    if (category === 'resources') { if (!type) guard.push('type'); if (!rating) guard.push('rating'); }
+    if (bare) guard.push('lang', 'sort', 'page', 'pageSize');
+    let pages = 1;
+    for (let page = 1; page <= pages; page++) {
+      if (!bare) params.page = String(page);
+      const { data, cached } = await emit(`/api/${category}`, params, { missing: guard, group: 'listVariants', tagged: !!tag });
+      pages = bare ? 1 : Math.max(1, Math.ceil(data.total / pageSize));
+      if (category === 'mods' && cached && data.items.length) counts.add(data.items.map(item => item.id).join(','));
+    }
+  }
+  try {
+    for (const path of ['/api/health', '/api/resource-types', '/api/stickers', '/api/sync-report']) {
+      await emit(path, {}, { group: 'fixedApis' });
+    }
+    // Fixed health response for '/', without creating a website.
+    const health = routes.find(route => route.src === pathRegex('/api/health'));
+    if (health) {
+      const alias = { ...health, src: '^/$' };
+      const bytes = Buffer.byteLength(JSON.stringify(alias)) + 1;
+      if (routes.length < limits.routes && stats.routeBytes + bytes <= limits.routeBytes - 16 * 1024) {
+        routes.push(alias); stats.routeBytes += bytes; stats.responses++; stats.fixedApis++;
+      } else stats.skipped++;
+    }
+    for (const category of ['mods', 'resources']) {
+      const catalogs = category === 'mods' ? snapshot.languages : snapshot.resources?.languages;
+      for (const language of LANGUAGES) {
+        const catalog = catalogs?.[language] ?? catalogs?.['zh-Hans'] ?? { items: [], details: {} };
+        for (const item of catalog.items) {
+          await emit(`/api/${category}/${encodeURIComponent(item.id)}`, { lang: language }, { group: 'detailVariants' });
+        }
+      }
+      const canonical = catalogs?.['zh-Hans'] ?? { items: [], details: {} };
+      for (const item of canonical.items) {
+        const base = `/api/${category}/${encodeURIComponent(item.id)}`;
+        await emit(base, {}, { missing: ['lang'], group: 'detailVariants' });
+        const detail = canonical.details[item.id];
+        if (detail.coverUrl) await emit(base + '/cover', {}, { group: 'redirects' });
+        await emit(base + '/download', {}, { missing: ['version'], group: 'redirects' });
+        for (const version of detail.versions ?? []) {
+          await emit(base + '/download', { version: version.version }, { group: 'redirects' });
+          if (category === 'resources') await emit(`${base}/versions/${encodeURIComponent(version.version)}/manifest`, {}, { group: 'redirects' });
+        }
+        for (const preview of detail.previews ?? []) {
+          if (preview.sha256) await emit(`${base}/previews/${preview.sha256.toLowerCase()}`, {}, { group: 'redirects' });
+        }
+      }
+    }
+    for (const language of LANGUAGES) {
+      for (const sort of ['updated', 'downloads', 'name']) await list('mods', language, { sort });
+      await list('mods', language, { sort: 'name', pageSize: 60 });
+      const types = [...new Set((snapshot.resourceTypes ?? snapshot.resources?.languages?.['zh-Hans']?.types ?? [])
+        .filter(item => item.enabled !== false).map(item => item.type))];
+      for (const type of ['', ...types]) for (const rating of ['', 'general', 'teen', 'mature']) {
+        for (const sort of ['updated', 'downloads', 'name', 'size']) await list('resources', language, { type, rating, sort });
+      }
+    }
+    await list('mods', 'zh-Hans', { bare: true });
+    await list('resources', 'zh-Hans', { bare: true });
+    if (!energySaving) {
+      for (const category of ['mods', 'resources']) for (const language of LANGUAGES) {
+        const catalogs = category === 'mods' ? snapshot.languages : snapshot.resources?.languages;
+        const catalog = catalogs?.[language] ?? catalogs?.['zh-Hans'] ?? { items: [] };
+        const tags = [...new Set(catalog.items.flatMap(item => item.tags ?? []))].sort();
+        const types = category === 'resources' ? ['', ...new Set(catalog.items.map(item => item.type).filter(Boolean))] : [''];
+        for (const tag of tags) for (const type of types) for (const rating of category === 'resources' ? ['', 'general', 'teen', 'mature'] : ['']) {
+          for (const sort of category === 'resources' ? ['updated', 'downloads', 'name', 'size'] : ['updated', 'downloads', 'name']) {
+            await list(category, language, { tag, type, rating, sort });
+          }
+        }
+      }
+    }
+    for (const modIds of [...counts].sort()) await emit('/api/mod-stickers', { modIds }, { group: 'stickerBatches' });
+    await emit('/api/mod-stickers', {}, { missing: ['modIds'], group: 'stickerBatches' });
+    stats.routes = routes.length;
+    const manifest = { schemaVersion: 1, ...source, limits, stats,
+      files: Object.fromEntries(Object.entries(files).sort()), routes };
+    await publishCache(root, stage, manifest);
+    return manifest;
+  } finally {
+    if (!stage.startsWith(join(root, '.tmp') + sep)) throw new Error('Unsafe static API cleanup path');
+    await rm(stage, { recursive: true, force: true });
+  }
+}
+
+export function edgeRoutes(manifest, config = {}) {
+  const headers = (config.headers ?? []).map(entry => {
+    const source = entry.source;
+    if (typeof source !== 'string' || !source.startsWith('/') || source.split('*').length > 2) throw new Error('Unsupported static header source');
+    const src = '^' + source.split('*').map(escapeRegex).join('(.*)') + '$';
+    return { src, headers: Object.fromEntries(entry.headers.map(header => [header.key, header.value])), continue: true };
+  });
+  return { version: 3, routes: [...headers, ...manifest.routes,
+    { src: '^/api/(.*)$', 'server-name': 'edge' }, { src: '^/$', 'server-name': 'edge' },
+    { src: '/.*', 'server-name': 'file' }] };
+}
+
+export async function writeEdgeRoutes(root, manifest) {
+  let config = {};
+  try { config = JSON.parse(await readFile(join(root, 'edgeone.json'), 'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const output = edgeRoutes(manifest, config);
+  const text = JSON.stringify(output) + '\n';
+  if (Buffer.byteLength(JSON.stringify(output)) > STATIC_API_LIMITS.routeBytes) throw new Error('Native route configuration exceeds its budget');
+  await mkdir(join(root, '.edgeone'), { recursive: true });
+  await writeFile(join(root, '.edgeone', 'routes.json'), text);
+  return output;
+}

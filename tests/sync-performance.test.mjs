@@ -90,6 +90,7 @@ test('one bounded metadata queue spans languages; warm sync with no binary cache
   assert.equal((await f.report()).requests.metadataRequests, 23);
   const snapshotBytes = await readFile(join(f.root, 'generated/snapshot.js'));
   const reportBytes = await readFile(join(f.root, 'generated/sync-report.json'));
+  const staticApiBytes = await readFile(join(f.root, 'generated/static-api.json'));
   const objects = join(f.root, '.cache/forge-mirror/objects');
   assert.ok(objects.startsWith(f.root + sep));
   await rm(objects, { recursive: true, force: true });
@@ -99,6 +100,7 @@ test('one bounded metadata queue spans languages; warm sync with no binary cache
   assert.equal(second.generatedAt, first.generatedAt);
   assert.deepEqual(await readFile(join(f.root, 'generated/snapshot.js')), snapshotBytes);
   assert.deepEqual(await readFile(join(f.root, 'generated/sync-report.json')), reportBytes);
+  assert.deepEqual(await readFile(join(f.root, 'generated/static-api.json')), staticApiBytes, 'unchanged polling creates no new static API commit');
   assert.deepEqual(f.requests.slice(offset).filter(x => !x.path.startsWith('/api/')).map(x => x.path), ['/cover']);
   const report = await f.report();
   assert.equal(report.unchanged, true);

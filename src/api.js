@@ -1,4 +1,5 @@
 import { serveDownload } from './download.js';
+import { ENERGY_SAVING } from './settings.js';
 
 const LANGUAGES = ['zh-Hans', 'zh-Hant', 'en', 'ja'];
 const READ_CACHE = 'public, max-age=60, s-maxage=300';
@@ -57,10 +58,10 @@ function resourceTypes(snapshot) {
   return snapshot.resourceTypes ?? snapshot.resources?.languages?.['zh-Hans']?.types ?? [];
 }
 
-function listMods(request, url, snapshot, catalog, language, resource = false) {
+function listMods(request, url, snapshot, catalog, language, resource = false, energySaving = false) {
   const parameters = url.searchParams;
-  const query = fold(parameters.get('query')?.trim());
-  const tag = fold(parameters.get('tag')?.trim());
+  const query = energySaving ? '' : fold(parameters.get('query')?.trim());
+  const tag = energySaving ? '' : fold(parameters.get('tag')?.trim());
   const origin = fold(parameters.get('origin')?.trim());
   const type = fold(parameters.get('type')?.trim());
   const requestedRating = fold(parameters.get('rating')?.trim());
@@ -153,7 +154,7 @@ function stickerCounts(request, url, snapshot) {
 }
 
 /** Serve the Forge public protocol entirely from one immutable sync snapshot. */
-export function handleRequest(request, snapshot, { waitUntil } = {}) {
+export function handleRequest(request, snapshot, { waitUntil, energySaving = ENERGY_SAVING } = {}) {
   const url = new URL(request.url);
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
   if (!pathname.startsWith('/api/')) {
@@ -174,6 +175,7 @@ export function handleRequest(request, snapshot, { waitUntil } = {}) {
     return json(request, {
       status: ready ? 'ok' : 'unavailable',
       readOnly: true,
+      energySaving,
       schemaVersion: snapshot?.schemaVersion ?? null,
       generatedAt: snapshot?.generatedAt ?? null,
       upstream: snapshot?.upstream ?? null,
@@ -189,9 +191,9 @@ export function handleRequest(request, snapshot, { waitUntil } = {}) {
   }
 
   if (!ready) return error(request, 503, 'snapshot_unavailable', 'Run a successful sync before deploying this mirror.');
-  if (pathname === '/api/mods') return listMods(request, url, snapshot, catalog, language);
+  if (pathname === '/api/mods') return listMods(request, url, snapshot, catalog, language, false, energySaving);
   if (pathname === '/api/resource-types') return json(request, resourceTypes(snapshot));
-  if (pathname === '/api/resources') return listMods(request, url, snapshot, resourceCatalog, language, true);
+  if (pathname === '/api/resources') return listMods(request, url, snapshot, resourceCatalog, language, true, energySaving);
   if (pathname === '/api/sync-report') return json(request, { generatedAt: snapshot.generatedAt, ...snapshot.syncReport });
   if (/^\/api\/downloads\/[a-f0-9]{64}\.zip$/.test(pathname)) {
     const entry = snapshot.downloads?.[pathname];

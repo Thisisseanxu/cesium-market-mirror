@@ -6,6 +6,7 @@ import { validateBuild, loadSnapshot } from './build.mjs';
 import { MIRROR_LIMIT_BYTES, STATIC_FILE_BYTES, CHUNK_BYTES, METADATA_RESERVE_BYTES, selectGroups } from './policy.mjs';
 import { openResponse, pause, cachePackage, splitPackage, packageUrl } from './packages.mjs';
 import { readAsset, findPackage, reuseSplitPackage } from './reuse.mjs';
+import { prepareStaticApi } from './static-api.mjs';
 
 export const LANGUAGES = ['zh-Hans', 'zh-Hant', 'en', 'ja'];
 export const MAX_FILE_BYTES = STATIC_FILE_BYTES;
@@ -497,10 +498,13 @@ export async function syncMirror({ root = ROOT, upstream = process.env.FORGE_UPS
     await writeFile(join(stage, 'generated', 'sync-report.json'), JSON.stringify({ generatedAt: snapshot.generatedAt, ...snapshot.syncReport }, null, 2) + '\n');
     // Validate the complete staged deployment before replacing either live folder.
     await cp(join(ROOT, 'src'), join(stage, 'src'), { recursive: true });
+    await cp(join(ROOT, 'edgeone.json'), join(stage, 'edgeone.json'));
+    const staticApi = await prepareStaticApi(stage, snapshot);
     await validateBuild(stage);
     await writeFile(join(cacheRoot, 'images.json'), JSON.stringify(Object.fromEntries([...usedImages].sort().map(url => [url, cacheIndex[url]]))));
     const runReport = { checkedAt, completedAt: new Date(now()).toISOString(), unchanged, generatedAt: snapshot.generatedAt,
-      elapsedMs: Math.round(performance.now() - started), concurrency, ...syncReport, requests: metrics };
+      elapsedMs: Math.round(performance.now() - started), concurrency, ...syncReport, requests: metrics,
+      staticApi: { energySaving: staticApi.energySaving, ...staticApi.stats } };
     await writeFile(join(cacheRoot, 'last-sync.json'), JSON.stringify(runReport, null, 2) + '\n');
     await publishStage(root, stage);
     log(`Sync requests/cache hits: ${JSON.stringify(metrics)}; ${runReport.elapsedMs} ms.`);

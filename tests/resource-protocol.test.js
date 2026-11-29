@@ -19,7 +19,7 @@ function fixture() {
   return { schemaVersion: 1, generatedAt: '2026-11-30T00:00:00Z', resourceTypes: types,
     languages: { 'zh-Hans': { items: [], details: {} } }, resources: { languages: { 'zh-Hans': catalog } } };
 }
-const request = (path, snapshot, method = 'GET') => handleRequest(new Request('https://mirror.example' + path, { method }), snapshot);
+const request = (path, snapshot, method = 'GET') => handleRequest(new Request('https://mirror.example' + path, { method }), snapshot, { energySaving: false });
 const ids = data => data.items.map(item => item.id);
 
 test('Toys can bootstrap resource types as a bare JSON array with full installation metadata', async () => {

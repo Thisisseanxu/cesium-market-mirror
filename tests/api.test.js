@@ -49,7 +49,7 @@ function fixture() {
 }
 
 function request(path, snapshot = fixture(), method = 'GET') {
-  return handleRequest(new Request('https://mirror.example' + path, { method }), snapshot);
+  return handleRequest(new Request('https://mirror.example' + path, { method }), snapshot, { energySaving: false });
 }
 
 test('list protocol preserves integrity metadata and applies search, tag, pagination, and sorting', async () => {

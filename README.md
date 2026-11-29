@@ -16,7 +16,7 @@ npm run dev
 
 同步会访问 `https://forge.hiynet.com` 及其声明的模组包来源。同步器只下载与校验，不加载 DLL。
 
-`public/` 和 `generated/` 是可重新生成、需要提交 Git 的镜像数据；作者、来源、许可证与说明等原始元数据一并保留。后续同步优先校验并复用其中的 ZIP、分片、图片与安装清单。`.cache/forge-mirror/` 是忽略的本地缓存，Actions 仅保存其中的图片校验索引，不重复缓存整份镜像。构建验证现有快照，不会自动联网同步。
+`public/` 和 `generated/` 是可重新生成、需要提交 Git 的镜像数据；作者、来源、许可证与说明等原始元数据一并保留。后续同步优先校验并复用其中的 ZIP、分片、图片与安装清单。`.cache/forge-mirror/` 是忽略的本地缓存，Actions 仅保存其中的图片校验索引，不重复缓存整份镜像。构建复用当前预生成 API，校验现有快照并生成 EdgeOne 原生路由；快照、API 代码、Node 版本或节能开关变化时，才从本地快照重建 JSON，不会自动联网同步。
 
 ## Toys 接入
 
@@ -62,15 +62,33 @@ Toys 2.5.4 将轻度分级称为 `teen`，上游 API 使用 `suggestive`。镜�
 | 修改排序 | 服务端按 `sort` 排序并分页 | 重新请求目录第一页 |
 | 资源分级 | 服务端按 `rating` 查询 | 重新请求资源目录第一页 |
 
-使用此镜像时，上表服务端处理对应 EdgeOne 的 API 函数，读取已部署的镜像快照，不向上游市场发起实时查询。Toys 的目录请求使用宿主 `HttpClient`，没有用于替代这些查询的本地整库索引。状态筛选仅覆盖当前页的数据，不会扫描市场的其他分页；已有列表可在断网时继续切换状态。
+使用此镜像时，常用排序、标签、资源类型、分级及分页组合由 EdgeOne 原生路由直接返回预生成 JSON，不执行函数；自由搜索及未覆盖的参数组合由 API 函数读取镜像快照处理，不向上游市场发起实时查询。Toys 的目录请求使用宿主 `HttpClient`，没有用于替代这些查询的本地整库索引。状态筛选仅覆盖当前页的数据，不会扫描市场的其他分页；已有列表可在断网时继续切换状态。
 
 资源类型定义由 Toys 在同一市场地址下缓存 5 分钟，资源列表仍按操作重新请求。普通模组目录返回后会另行请求当前页的贴纸计数；封面和贴纸图片有本地文件缓存。这些请求与筛选目录本身应分开计算。
 
 市场贴纸图片并非 Toys 内置资源。Toys 首次使用时从当前市场的 `/stickers/...webp` 下载到本地文件缓存；已有同一路径的非空缓存时直接使用本地虚拟域名地址，不再请求图片服务器。打开贴纸目录仍会查询 `/api/stickers`，网络失败时可回退到缓存目录。镜像以图片 SHA 作为文件名，因此图片实际变化后会得到新路径，Toys 能下载新图片。
 
+## 预生成 API 与节能模式
+
+GitHub Actions 在 `node scripts/sync.mjs` 中同步并验证快照后，预生成常用列表、四语言详情、贴纸目录、列表配套贴纸计数、类型定义、健康检查及资源跳转规则。去重后的 JSON 位于 `public/_market-cache/<sha256>.json`，文件索引、查询条件与统计位于 `generated/static-api.json`，一起提交 Git。
+
+EdgeOne 的 `node scripts/build.mjs` 优先复用这些产物，仅作校验和路由装配；源快照、API／生成器代码、Node 版本或节能开关发生变化时，会离线重建。构建生成忽略的 `.edgeone/routes.json`，使用高级构建输出的 `has`／`missing` 查询条件直接匹配 JSON，静态规则先于 `/api/*` 函数兜底；无需修改 Toys。原生路由能力参见 [构建输出规范](https://pages.edgeone.ai/zh/document/building-output-configuration)。
+
+命中静态规则的响应带有 `x-market-cache: static`。搜索、未覆盖的语言／分页／参数组合、未知路由与写请求继续由函数处理；大 ZIP 下载仍由函数按原有方式拼接。配套贴纸计数也预生成，以免列表静态化后每次仍为计数调用函数。HTTP 方法、语言、类型、分级、排序、分页和标签均参与匹配；参数顺序不影响命中。
+
+节能开关在 `src/settings.js`，默认**关闭**：
+
+```js
+export const ENERGY_SAVING = false;
+```
+
+需要启用时，只将 `false` 改成 `true`，下次 Actions 同步或构建部署生效。开启后不生成标签专用列表，已有标签 JSON 会从当前产物中清除；列表请求忽略 `query` 和 `tag`，直接返回未按搜索词／标签筛选的完整目录，仍按 `page/pageSize` 分页。排序、普通模组来源、资源类型和内容分级继续生效。静态命中与函数兜底采用同一开关，`/api/health` 的 `energySaving` 可确认当前模式。还原为 `false` 后，下次同步／构建恢复搜索与标签筛选。
+
+预生成器自身限制为 8 MiB JSON、900 个文件、2048 条缓存路由和 1 MiB 原生路由配置；超出时只跳过相应预生成条目，保留函数兜底，不隐藏模组。JSON、路由清单与函数代码均计入最终 1 GB 校验；容量报告的 `staticBytes` 仍表示上游镜像文件，缓存大小另见构建日志、Actions 报告的 `staticApi` 和 `generated/static-api.json`。
+
 ## 容量与大文件
 
-当前镜像上限为 **1,000,000,000 字节（十进制 1 GB）**。同步器为函数和元数据预留 16 MiB，其余预算包含 ZIP／分片、封面、预览图、安装清单和贴纸。先按包大小筛选，再把实际附属资源计入预算，最后构建检查静态文件与函数源码总量。
+当前镜像上限为 **1,000,000,000 字节（十进制 1 GB）**。同步器为函数、预生成 API 和元数据预留 16 MiB，其余预算包含 ZIP／分片、封面、预览图、安装清单和贴纸。先按包大小筛选，再把实际附属资源计入预算，最后构建检查全部静态文件、路由元数据与函数源码总量。
 
 超出预算时，先按全部版本 ZIP 合计大小，从大到小跳过资源包；仍然超限时，再从大到小跳过普通模组。跳过以整个条目为单位，包含其所有版本，四种语言的列表与详情同步隐藏；下一次同步会重新评估，容量允许即可恢复。`generated/sync-report.json` 和 `/api/health` 的 `syncReport` 记录跳过原因与大小。镜像下载接口不会将不存在的版本回退到上游下载。
 
@@ -82,7 +100,7 @@ Toys 2.5.4 将轻度分级称为 `teen`，上游 API 使用 `suggestive`。镜�
 
 ## GitHub Actions 定时同步
 
-每次直接使用 Node 执行同步、测试和构建校验，省略无依赖安装。所有步骤成功后，机器人仅暂存 `public/`、`generated/`；实际内容有改动才创建 `chore: sync CesiumLoader market snapshot` 提交，并在 `git pull --rebase` 成功后推送到 `main`，不强制推送。同步、校验或变基冲突会令执行失败，不把不完整快照提交到远端。Actions 采用深度为 1 的浅克隆，变基仍会保留并发产生的远端提交。
+每次直接使用 Node 执行同步、API 预生成、测试和构建校验，省略无依赖安装。所有步骤成功后，机器人仅暂存 `public/`、`generated/`；实际内容有改动才创建 `chore: sync CesiumLoader market snapshot` 提交，并在 `git pull --rebase` 成功后推送到 `main`，不强制推送。同步、预生成、校验或变基冲突会令执行失败，不把不完整快照提交到远端。Actions 采用深度为 1 的浅克隆，变基仍会保留并发产生的远端提交。
 
 仓库的 [public](https://github.com/Thisisseanxu/cesium-market-mirror/tree/main/public) 目录包含 ZIP 或其分片以及其他镜像文件，[generated](https://github.com/Thisisseanxu/cesium-market-mirror/tree/main/generated) 包含 API 快照与同步报告。工作流对这两个目录的单独推送设置了 `paths-ignore`，避免递归触发；同步提交不添加跳过 CI 的标记，以便 EdgeOne 接收 Git 更新并自动部署。
 
@@ -96,7 +114,7 @@ Actions 使用仓库自带的 `GITHUB_TOKEN` 和 `contents: write` 权限提交�
 
 贴纸目录、计数与新增图片每次同步，已有贴纸图片每 24 小时以 ETag／Last-Modified 向上游重验证一次，同一路径的图片替换最多延迟约 24 小时加调度延迟。新增 URL、缓存丢失或损坏立即下载。无完整 SHA 的封面仍在每次同步时条件验证。Actions 仅缓存很小的 `images.json`（源 URL、SHA、ETag、Last-Modified、最近检查时间），不缓存原始 ZIP 或图片对象。
 
-仅轮询时间变化时，保留 `generated/snapshot.js`、同步报告与 `/api/health` 中原有的 `generatedAt`，避免无内容变化的提交与部署；此时间表示最近一次内容更新，最近一次成功检查时间见 Actions 报告。描述、目录、版本、图片、下载量或贴纸计数等实际内容变化仍会生成新快照。
+仅轮询时间变化时，保留 `generated/snapshot.js`、同步报告与 `/api/health` 中原有的 `generatedAt`，预生成 JSON 与查询清单也保持字节不变，避免无内容变化的提交与部署；此时间表示最近一次内容更新，最近一次成功检查时间见 Actions 报告。描述、目录、版本、图片、下载量或贴纸计数等实际内容变化仍会生成新快照。
 
 GitHub Actions 的运行时间、缓存及 artifact 配额由 GitHub 单独计算，不包含在 Makers 免费额度内。ZIP 的版本变化会增加 Git 历史体积，需根据长期使用情况维护仓库。
 

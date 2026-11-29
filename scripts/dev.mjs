@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { realpath, stat } from 'node:fs/promises';
+import { realpath, stat, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -7,28 +7,44 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { handleRequest } from '../src/api.js';
 import { loadSnapshot, resolvePublicPath } from './build.mjs';
+import { matchStaticRoute, staticApiSource } from './static-api.mjs';
+import { ENERGY_SAVING } from '../src/settings.js';
 
 function sendError(response, status, message) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   response.end(JSON.stringify({ error: message }));
 }
 
-export async function createDevServer(root, { snapshot } = {}) {
+export async function createDevServer(root, { snapshot, energySaving = ENERGY_SAVING, apiHandler = handleRequest } = {}) {
   snapshot ??= await loadSnapshot(root);
+  let staticApi;
+  try {
+    const manifest = JSON.parse(await readFile(path.join(root, 'generated', 'static-api.json'), 'utf8'));
+    const expected = await staticApiSource(snapshot, energySaving);
+    if (manifest.schemaVersion === 1 && Object.entries(expected).every(([key, value]) => manifest[key] === value)) staticApi = manifest;
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
   const publicRoot = await realpath(path.join(root, 'public'));
   return createServer(async (incoming, outgoing) => {
     try {
       incoming.resume();
       const rawPath = (incoming.url ?? '/').split(/[?#]/, 1)[0];
       if (!rawPath.startsWith('/') || rawPath.startsWith('//')) return sendError(outgoing, 400, 'invalid_path');
-      if (rawPath === '/' || rawPath.startsWith('/api/')) {
+      const cached = staticApi && matchStaticRoute(new Request(`http://${incoming.headers.host}${incoming.url}`, {
+        method: incoming.method, headers: incoming.headers,
+      }), staticApi.routes);
+      if (cached?.status === 302) {
+        outgoing.writeHead(302, cached.headers);
+        outgoing.end();
+        return;
+      }
+      if (!cached && (rawPath === '/' || rawPath.startsWith('/api/'))) {
         const route = rawPath === '/' ? '/api/health' : incoming.url;
         const controller = new AbortController();
         outgoing.on('close', () => { if (!outgoing.writableFinished) controller.abort(); });
         const request = new Request(`http://${incoming.headers.host}${route}`, {
           method: incoming.method, headers: incoming.headers, signal: controller.signal,
         });
-        const result = await handleRequest(request, snapshot);
+        const result = await apiHandler(request, snapshot, { energySaving });
         outgoing.writeHead(result.status, Object.fromEntries(result.headers));
         if (result.body) await pipeline(Readable.fromWeb(result.body), outgoing);
         else outgoing.end();
@@ -39,7 +55,7 @@ export async function createDevServer(root, { snapshot } = {}) {
         return sendError(outgoing, 405, 'method_not_allowed');
       }
       let filename;
-      try { filename = resolvePublicPath(publicRoot, rawPath); }
+      try { filename = resolvePublicPath(publicRoot, cached?.dest ?? rawPath); }
       catch { return sendError(outgoing, 400, 'invalid_path'); }
       let actual;
       let info;
@@ -59,6 +75,7 @@ export async function createDevServer(root, { snapshot } = {}) {
         'content-length': info.size,
         'cache-control': 'public, max-age=60',
         'x-content-type-options': 'nosniff',
+        ...cached?.headers,
       });
       if (incoming.method === 'HEAD') outgoing.end();
       else await pipeline(createReadStream(actual), outgoing);

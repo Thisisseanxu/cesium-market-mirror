@@ -10,6 +10,7 @@ import { validateBuild } from '../scripts/build.mjs';
 import { createDevServer } from '../scripts/dev.mjs';
 import { handleRequest } from '../src/api.js';
 import { CHUNK_BYTES, STATIC_FILE_BYTES } from '../scripts/policy.mjs';
+import { prepareStaticApi } from '../scripts/static-api.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const zip = (size, seed) => { const bytes = Buffer.alloc(size, seed); bytes.write('PK\x03\x04', 'binary'); return bytes; };
@@ -146,6 +147,7 @@ test('resource market preserves types, four languages, previews and manifests; o
   // Individually valid part hashes are insufficient: build checks the whole ZIP order too.
   snapshot.downloads[url].parts.reverse();
   await writeFile(join(f.root, 'generated/snapshot.js'), `export default ${JSON.stringify(snapshot)};`);
+  await prepareStaticApi(f.root, snapshot);
   await assert.rejects(validateBuild(f.root), /Reassembled package SHA-256/);
 });
 
