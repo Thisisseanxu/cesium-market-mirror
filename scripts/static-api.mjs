@@ -3,10 +3,11 @@ import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { handleRequest } from '../src/api.js';
 import { ENERGY_SAVING } from '../src/settings.js';
+import { precomputedKey } from '../src/precomputed.js';
 
 export const STATIC_API_PREFIX = '/_market-cache/';
 export const STATIC_API_LIMITS = Object.freeze({ bytes: 8 * 1024 * 1024, files: 900, routes: 2048, routeBytes: 1024 * 1024 });
-export const NATIVE_CACHE_LIMITS = Object.freeze({ routes: 97, bytes: 56 * 1024, configBytes: 64 * 1024 });
+export const NATIVE_CACHE_LIMITS = Object.freeze({ routes: 96, bytes: 56 * 1024, configBytes: 64 * 1024 });
 const LANGUAGES = ['zh-Hans', 'zh-Hant', 'en', 'ja'];
 const digest = value => createHash('sha256').update(value).digest('hex');
 const escapeRegex = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -14,7 +15,7 @@ const condition = (key, value) => ({ type: 'query', key, ...(value === undefined
 const pathRegex = path => `^${escapeRegex(path)}/*$`;
 
 export async function staticApiSource(snapshot, energySaving) {
-  const sources = await Promise.all(['./static-api.mjs', '../src/api.js', '../src/download.js', '../src/settings.js']
+  const sources = await Promise.all(['./static-api.mjs', '../src/api.js', '../src/precomputed.js', '../src/download.js', '../src/settings.js']
     .map(async file => Buffer.from((await readFile(new URL(file, import.meta.url), 'utf8')).replace(/\r\n/g, '\n'))));
   return { snapshotHash: digest(JSON.stringify(snapshot)), generatorHash: digest(Buffer.concat([...sources, Buffer.from(process.versions.node)])), energySaving };
 }
@@ -66,9 +67,9 @@ export async function prepareStaticApi(root, snapshot, { energySaving = ENERGY_S
   await mkdir(join(root, 'public'), { recursive: true });
   await mkdir(join(root, 'generated'), { recursive: true });
   const files = {};
+  const responses = {};
   const routes = [];
   const counts = new Set();
-  const priorityStickerBatches = new Set();
   const stats = { listVariants: 0, taggedLists: 0, detailVariants: 0, stickerBatches: 0,
     fixedApis: 0, skipped: 0, bytes: 0, files: 0, routes: 0, routeBytes: 0 };
   const source = await staticApiSource(snapshot, energySaving);
@@ -83,8 +84,7 @@ export async function prepareStaticApi(root, snapshot, { energySaving = ENERGY_S
     const sha256 = digest(text);
     const policy = response.headers.get('cache-control') === 'no-store' ? 'no-store' : 'cached';
     const target = `${STATIC_API_PREFIX}${policy}/${sha256}.json`;
-    const metadata = { sha256, sizeBytes: Buffer.byteLength(text), kind: 'api-cache',
-      ...(group === 'listVariants' ? { listTotal: data.total } : {}) };
+    const metadata = { sha256, sizeBytes: Buffer.byteLength(text), kind: 'api-cache' };
     const has = Object.entries(params).map(([key, value]) => condition(key, value));
     const route = { src: pathRegex(path), methods: ['GET', 'HEAD'],
       ...(has.length ? { has } : {}), ...(missing.length ? { missing: missing.map(key => condition(key)) } : {}),
@@ -103,6 +103,7 @@ export async function prepareStaticApi(root, snapshot, { energySaving = ENERGY_S
       stats.files++;
     }
     routes.push(route);
+    responses[precomputedKey(new Request(url), energySaving)] = target;
     stats.routeBytes += routeBytes;
     if (group) stats[group]++;
     if (tagged) stats.taggedLists++;
@@ -124,7 +125,6 @@ export async function prepareStaticApi(root, snapshot, { energySaving = ENERGY_S
       if (category === 'mods' && cached && data.items.length) {
         const batch = data.items.map(item => item.id).join(',');
         counts.add(batch);
-        if (!tag) priorityStickerBatches.add(batch);
       }
     }
   }
@@ -138,7 +138,7 @@ export async function prepareStaticApi(root, snapshot, { energySaving = ENERGY_S
       const alias = { ...health, src: '^/$' };
       const bytes = Buffer.byteLength(JSON.stringify(alias)) + 1;
       if (routes.length < limits.routes && stats.routeBytes + bytes <= limits.routeBytes - 16 * 1024) {
-        routes.push(alias); stats.routeBytes += bytes; stats.fixedApis++;
+        routes.push(alias); responses['/'] = alias.dest; stats.routeBytes += bytes; stats.fixedApis++;
       } else stats.skipped++;
     }
     for (const category of ['mods', 'resources']) {
@@ -183,10 +183,10 @@ export async function prepareStaticApi(root, snapshot, { energySaving = ENERGY_S
     await emit('/api/mod-stickers', {}, { missing: ['modIds'], group: 'stickerBatches' });
     stats.routes = routes.length;
     const manifest = { schemaVersion: 1, ...source, limits, stats,
-      files: Object.fromEntries(Object.entries(files).sort()), routes, priorityStickerBatches: [...priorityStickerBatches].sort() };
+      files: Object.fromEntries(Object.entries(files).sort()), responses, routes };
     manifest.nativeRoutes = selectNativeCacheRoutes(manifest);
     stats.nativeRoutes = manifest.nativeRoutes.length;
-    stats.nativeRouteBytes = Buffer.byteLength(JSON.stringify(manifest.nativeRoutes.map(({ headers, ...route }) => route)));
+    stats.nativeRouteBytes = Buffer.byteLength(JSON.stringify(manifest.nativeRoutes.map(nativeSourceRoute)));
     await publishCache(root, stage, manifest);
     return manifest;
   } finally {
@@ -195,54 +195,18 @@ export async function prepareStaticApi(root, snapshot, { energySaving = ENERGY_S
   }
 }
 
-// Combine only rules whose response and every other condition are identical.
-// Each merge preserves the complete set of accepted query combinations.
-function compactRoutes(input) {
-  let routes = input;
-  let previous;
-  do {
-    previous = routes.length;
-    for (const key of ['lang', 'sort', 'pageSize', 'page', 'type', 'rating', 'tag', 'modIds']) {
-      const groups = new Map();
-      for (const route of routes) {
-        const index = route.has?.findIndex(field => field.key === key) ?? -1;
-        const value = route.has?.[index]?.value;
-        const signature = index < 0 || !value?.startsWith('^(?:') || !value.endsWith(')$') ? Symbol()
-          : JSON.stringify({ ...route, has: route.has.map((field, i) => i === index ? { ...field, value: '*' } : field) });
-        if (!groups.has(signature)) groups.set(signature, []);
-        groups.get(signature).push(route);
-      }
-      routes = [...groups.values()].map(group => {
-        const route = group[0];
-        if (group.length === 1) return route;
-        const alternatives = [...new Set(group.map(item => item.has.find(field => field.key === key).value.slice(4, -2)))];
-        return { ...route, has: route.has.map(field => field.key === key ? { ...field, value: `^(?:${alternatives.join('|')})$` } : field) };
-      });
-    }
-  } while (routes.length < previous);
-  return routes;
+function nativeSourceRoute({ ['server-name']: origin, ...route }) {
+  return { ...route, continue: true };
 }
 
 export function selectNativeCacheRoutes(manifest) {
-  const rank = route => {
-    const list = ['^/api/mods/*$', '^/api/resources/*$'].includes(route.src);
-    if (list) return route.has?.some(field => field.key === 'tag') ? 3 : 1;
-    if (route.src === '^/api/mod-stickers/*$') {
-      const pattern = route.has?.find(field => field.key === 'modIds')?.value;
-      return pattern && (manifest.priorityStickerBatches ?? []).some(batch => new RegExp(pattern).test(batch)) ? 2 : 5;
-    }
-    return /^\^\/api\/(mods|resources)\//.test(route.src) ? 4 : 0;
-  };
-  const language = route => {
-    const value = route.has?.find(field => field.key === 'lang')?.value;
-    return !value || value.includes('zh-Hans') ? 0 : 1;
-  };
-  const routes = compactRoutes(manifest.routes).sort((a, b) => rank(a) - rank(b) || language(a) - language(b)
-    || (rank(a) === 3 ? (manifest.files[b.dest].listTotal ?? 0) - (manifest.files[a.dest].listTotal ?? 0) : 0));
+  // Makers root routing does not reliably fall back when a query condition fails.
+  // Keep fixed APIs native; exact query responses are fetched by the function cache.
+  const routes = manifest.routes.filter(route => !route.has?.length && !route.missing?.length);
   const selected = [];
   let bytes = 2;
   for (const route of routes) {
-    const { headers, ...native } = route;
+    const native = nativeSourceRoute(route);
     const size = Buffer.byteLength(JSON.stringify(native)) + 1;
     if (selected.length >= NATIVE_CACHE_LIMITS.routes || bytes + size > NATIVE_CACHE_LIMITS.bytes) continue;
     selected.push(route); bytes += size;
@@ -251,8 +215,9 @@ export function selectNativeCacheRoutes(manifest) {
 }
 
 export function edgeRoutes(manifest, config = {}) {
-  const routes = (manifest.nativeRoutes ?? selectNativeCacheRoutes(manifest)).map(({ headers, ...route }) => route);
-  return { version: 3, routes: [{ handle: 'filesystem' }, ...routes,
+  const routes = (manifest.nativeRoutes ?? selectNativeCacheRoutes(manifest)).map(nativeSourceRoute);
+  return { version: 3, routes: [...routes,
+    { handle: 'filesystem' },
     { src: '^/api/(.*)$', 'server-name': 'edge' }, { src: '^/$', 'server-name': 'edge' }],
   conf: { headers: config.headers ?? [], redirects: [], caches: [],
     ...Object.fromEntries(['buildCommand', 'installCommand', 'outputDirectory', 'nodeVersion']

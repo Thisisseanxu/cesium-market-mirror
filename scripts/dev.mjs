@@ -9,6 +9,7 @@ import { handleRequest } from '../src/api.js';
 import { loadSnapshot, resolvePublicPath } from './build.mjs';
 import { matchStaticRoute, staticApiSource } from './static-api.mjs';
 import { ENERGY_SAVING } from '../src/settings.js';
+import { servePrecomputed } from '../src/precomputed.js';
 
 function sendError(response, status, message) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -39,7 +40,8 @@ export async function createDevServer(root, { snapshot, energySaving = ENERGY_SA
         const request = new Request(`http://${incoming.headers.host}${route}`, {
           method: incoming.method, headers: incoming.headers, signal: controller.signal,
         });
-        const result = await apiHandler(request, snapshot, { energySaving });
+        const result = (staticApi && await servePrecomputed(request, staticApi))
+          || await apiHandler(request, snapshot, { energySaving });
         outgoing.writeHead(result.status, Object.fromEntries(result.headers));
         if (result.body) await pipeline(Readable.fromWeb(result.body), outgoing);
         else outgoing.end();

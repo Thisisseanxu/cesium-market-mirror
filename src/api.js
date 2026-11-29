@@ -2,7 +2,7 @@ import { serveDownload } from './download.js';
 import { ENERGY_SAVING } from './settings.js';
 
 const LANGUAGES = ['zh-Hans', 'zh-Hant', 'en', 'ja'];
-const READ_CACHE = 'public, max-age=60, s-maxage=300';
+export const READ_CACHE = 'public, max-age=60, s-maxage=300';
 
 function json(request, value, status = 200, extraHeaders = {}) {
   return new Response(request.method === 'HEAD' ? null : JSON.stringify(value), {

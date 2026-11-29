@@ -5,16 +5,6 @@
   "outputDirectory": "./public",
   "nodeVersion": "22.21.1",
   "headers": [
-    { "source": "/", "headers": [{ "key": "Cache-Control", "value": "no-store" }] },
-    { "source": "/api/health", "headers": [{ "key": "Cache-Control", "value": "no-store" }] },
-    { "source": "/api/mod-stickers", "headers": [{ "key": "Cache-Control", "value": "no-store" }] },
-    { "source": "/api/sync-report", "headers": [{ "key": "Cache-Control", "value": "no-store" }] },
-    { "source": "/api/resource-types", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, s-maxage=300" }] },
-    { "source": "/api/stickers", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, s-maxage=300" }] },
-    { "source": "/api/mods", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, s-maxage=300" }] },
-    { "source": "/api/mods/*", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, s-maxage=300" }] },
-    { "source": "/api/resources", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, s-maxage=300" }] },
-    { "source": "/api/resources/*", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, s-maxage=300" }] },
     { "source": "/_market-cache/cached/*", "headers": [
       { "key": "Cache-Control", "value": "public, max-age=60, s-maxage=300" },
       { "key": "X-Market-Cache", "value": "static" },

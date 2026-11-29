@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, readdir, readFile } from 'node:fs/promises';
+import { lstat, readdir, readFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MIRROR_LIMIT_BYTES, STATIC_FILE_BYTES } from './policy.mjs';
@@ -16,6 +16,10 @@ export const BUILD_LIMITS = Object.freeze({
 
 function requireValue(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+function functionCacheModule(manifest) {
+  return `export default ${JSON.stringify({ energySaving: manifest.energySaving, responses: manifest.responses })};\n`;
 }
 
 /** Resolve a generated asset URL without accepting URL/path traversal aliases. */
@@ -114,6 +118,9 @@ export async function validateBuild(root, { limits: customLimits = {}, energySav
       }
       requireValue(route['server-name'] === 'file' && Object.hasOwn(staticApi.files, route.dest), 'Static API route points to a missing JSON file');
     }
+    requireValue(staticApi.responses && typeof staticApi.responses === 'object' && !Array.isArray(staticApi.responses), 'Missing precomputed query index');
+    for (const [key, file] of Object.entries(staticApi.responses)) requireValue((key === '/' || key.startsWith('/api/'))
+      && Object.hasOwn(staticApi.files, file), 'Invalid precomputed query index');
     const selected = selectNativeCacheRoutes(staticApi);
     requireValue(JSON.stringify(staticApi.nativeRoutes) === JSON.stringify(selected)
       && staticApi.stats.nativeRoutes === selected.length, 'Native cache selection is stale or invalid');
@@ -254,7 +261,8 @@ export async function validateBuild(root, { limits: customLimits = {}, energySav
   }
   const sourceFiles = (await walkFiles(path.join(root, 'src'))).filter(name => name.endsWith('.js'));
   const bundleBytes = (await readFile(path.join(root, 'generated', 'snapshot.js'))).length
-    + (await Promise.all(sourceFiles.map(filename => readFile(filename)))).reduce((n, bytes) => n + bytes.length, 0);
+    + (await Promise.all(sourceFiles.map(filename => readFile(filename)))).reduce((n, bytes) => n + bytes.length, 0)
+    + (staticApi ? Buffer.byteLength(functionCacheModule(staticApi)) : 0);
   requireValue(bundleBytes <= limits.bundleBytes, `Edge Function source exceeds bundle budget: ${bundleBytes}`);
   const deploymentBytes = totalBytes + bundleBytes + staticManifestBytes + nativeRouteBytes;
   requireValue(deploymentBytes <= limits.totalBytes, `Mirror exceeds deployment size budget: ${deploymentBytes}`);
@@ -279,6 +287,8 @@ export async function buildProject(root, { energySaving = ENERGY_SAVING, ...opti
   const current = manifest?.schemaVersion === 1 && Object.entries(source).every(([key, value]) => manifest[key] === value);
   if (!current) manifest = await prepareStaticApi(root, snapshot, { energySaving });
   const result = await validateBuild(root, { ...options, energySaving });
+  await mkdir(path.join(root, '.tmp'), { recursive: true });
+  await writeFile(path.join(root, '.tmp', 'precomputed.mjs'), functionCacheModule(manifest));
   await writeEdgeRoutes(root, manifest);
   return result;
 }

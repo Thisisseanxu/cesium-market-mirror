@@ -9,6 +9,7 @@ import { handleRequest } from '../src/api.js';
 import { prepareStaticApi, matchStaticRoute, edgeRoutes, NATIVE_CACHE_LIMITS, STATIC_API_PREFIX } from '../scripts/static-api.mjs';
 import { buildProject, validateBuild } from '../scripts/build.mjs';
 import { createDevServer } from '../scripts/dev.mjs';
+import { precomputedKey } from '../src/precomputed.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const normal = { energySaving: false };
@@ -90,6 +91,7 @@ test('all generated responses and native conditions agree with the fallback API,
     assert.equal(matched.dest, route.dest, req.url);
     assert.equal(route['server-name'], 'file');
     assert.equal(await readFile(join(f.root, 'public', route.dest), 'utf8'), await expected.text(), req.url);
+    assert.equal(cache.responses[precomputedKey(req)], route.dest, 'the function lookup serves the same exact response');
   }
   const ja = canonical('mods', { lang: 'ja', sort: 'name', tag: 'odd' });
   const reordered = '/api/mods?tag=odd&pageSize=24&page=1&sort=name&lang=ja';
@@ -102,16 +104,17 @@ test('all generated responses and native conditions agree with the fallback API,
   assert.equal(built.staticApi.files, Object.keys(cache.files).length);
   const native = JSON.parse(await readFile(join(f.root, '.edgeone/routes.json'), 'utf8'));
   const filesystem = native.routes.findIndex(route => route.handle === 'filesystem');
-  assert.equal(filesystem, 0, 'static file lookup precedes API routing');
-  assert.ok(filesystem < native.routes.findIndex(route => route.dest?.startsWith(STATIC_API_PREFIX)), 'static file lookup precedes API rewrites');
+  assert.ok(filesystem > native.routes.findIndex(route => route.dest?.startsWith(STATIC_API_PREFIX)), 'conditional rewrites precede static file lookup');
+  assert.ok(native.routes.slice(0, filesystem).every(route => route.continue && route.dest), 'conditional rewrites preserve their targets and continue to file lookup or function fallback');
   assert.ok(native.routes.findIndex(route => route.dest?.startsWith(STATIC_API_PREFIX)) < native.routes.findIndex(route => route['server-name'] === 'edge'));
   assert.equal(native.routes.filter(route => route.handle === 'filesystem').length, 1, 'the platform requires one filesystem phase');
   assert.deepEqual(native.conf.headers, JSON.parse(await readFile(join(f.root, 'edgeone.json'), 'utf8')).headers, 'the final output retains the CLI configuration envelope');
   assert.deepEqual(native.conf.redirects, []);
   assert.deepEqual(native.conf.caches, []);
   assert.ok(native.conf.headers.some(entry => entry.source === '/chunks/*' && entry.headers.some(header => header.key === 'Cache-Control' && header.value.includes('no-transform'))), 'chunk cache headers survive custom routing');
-  const compact = native.routes.filter(route => route.dest);
-  assert.ok(compact.length < cache.routes.length, 'equivalent query rules are combined');
+  const compact = native.routes.filter(route => route.dest?.startsWith(STATIC_API_PREFIX));
+  assert.ok(compact.length < cache.routes.length);
+  assert.ok(compact.every(route => !route.has?.length && !route.missing?.length), 'unsafe native query routes retain function fallback');
   assert.ok(compact.length <= NATIVE_CACHE_LIMITS.routes);
   assert.ok(Buffer.byteLength(JSON.stringify(native)) <= NATIVE_CACHE_LIMITS.configBytes);
   let covered = 0;
@@ -123,15 +126,16 @@ test('all generated responses and native conditions agree with the fallback API,
     assert.equal(matched?.status, route.status);
     const policy = route.headers['cache-control'] === 'no-store' ? 'no-store' : 'cached';
     assert.ok(matched.dest.startsWith(STATIC_API_PREFIX + policy + '/'));
-    assert.equal(matched.headers, undefined, 'file response headers are configured in edgeone.json');
+    assert.deepEqual(matched.headers, route.headers, 'cached response headers are applied before file lookup');
+    assert.equal(matched['server-name'], undefined, 'conditional rewrites do not force unmatched requests into file service');
   }
-  assert.ok(covered > compact.length, 'combined rules cover multiple exact query variants');
+  assert.equal(covered, compact.length);
   for (const path of [canonical('mods', { query: 'needle-26' }), canonical('mods', { tag: 'unknown' }),
     canonical('mods', { origin: 'official' }), canonical('resources', { hosted: 'false' }),
     canonical('mods', { pageSize: '7' })]) assert.equal(matchStaticRoute(request(path), compact), undefined, path);
 });
 
-test('HTTP preview serves prioritized lists and sticker batches statically; uncached details, searches and writes use the fallback', async t => {
+test('HTTP preview serves exact precomputed queries without filtering; searches and writes use the snapshot fallback', async t => {
   const f = await fixture(t);
   const cache = await prepareStaticApi(f.root, f.snapshot, normal);
   let calls = 0;
@@ -140,27 +144,28 @@ test('HTTP preview serves prioritized lists and sticker batches statically; unca
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
   const base = `http://127.0.0.1:${server.address().port}`;
   const response = await fetch(base + canonical('mods'));
-  assert.equal(response.headers.get('x-market-cache'), 'static');
+  assert.equal(response.headers.get('x-market-cache'), 'function-precomputed');
   const page = await response.json();
   assert.equal(page.items.length, 24);
   const ids = page.items.map(item => item.id).join(',');
-  assert.equal((await fetch(base + '/api/mod-stickers?' + new URLSearchParams({ modIds: ids }))).headers.get('x-market-cache'), 'static');
+  assert.equal((await fetch(base + '/api/mod-stickers?' + new URLSearchParams({ modIds: ids }))).headers.get('x-market-cache'), 'function-precomputed');
+  assert.equal((await fetch(base + '/api/health')).headers.get('x-market-cache'), 'static');
   const head = await fetch(base + canonical('resources', { type: 'card_skin', rating: 'teen', sort: 'size' }), { method: 'HEAD' });
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');
   assert.equal(calls, 0);
   const detailPath = f.snapshot.languages.en.items.map(item => `/api/mods/${item.id}?lang=en`)
     .find(path => !matchStaticRoute(request(path), cache.nativeRoutes));
-  assert.ok(detailPath, 'the native rule budget leaves details to the fallback');
+  assert.ok(detailPath);
   const detail = await fetch(base + detailPath);
-  assert.equal(detail.headers.get('x-market-cache'), 'function');
+  assert.equal(detail.headers.get('x-market-cache'), 'function-precomputed');
   assert.deepEqual(await detail.json(), await handleRequest(request(detailPath), f.snapshot, normal).json());
-  assert.equal(calls, 1);
+  assert.equal(calls, 0, 'the precomputed detail does not invoke snapshot filtering');
   const search = await (await fetch(base + canonical('mods', { query: 'needle-26' }))).json();
   assert.equal(search.total, 1);
-  assert.equal(calls, 2);
+  assert.equal(calls, 1);
   assert.equal((await fetch(base + '/api/stickers', { method: 'POST' })).status, 405);
-  assert.equal(calls, 3);
+  assert.equal(calls, 2);
 });
 
 test('energy saving generates no tagged lists, ignores search/tag in static and fallback requests, and retains pagination/type/rating/sort', async t => {
