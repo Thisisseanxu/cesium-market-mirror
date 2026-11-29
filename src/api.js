@@ -11,6 +11,7 @@ function json(request, value, status = 200, extraHeaders = {}) {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': status === 200 ? READ_CACHE : 'no-store',
       'x-content-type-options': 'nosniff',
+      'x-market-cache': 'function',
       ...extraHeaders,
     },
   });

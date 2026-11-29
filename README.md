@@ -70,9 +70,9 @@ Toys 2.5.4 将轻度分级称为 `teen`，上游 API 使用 `suggestive`。镜�
 
 ## 预生成 API 与节能模式
 
-GitHub Actions 在 `node scripts/sync.mjs` 中同步并验证快照后，预生成常用列表、四语言详情、贴纸目录、列表配套贴纸计数、类型定义、健康检查及资源跳转规则。去重后的 JSON 位于 `public/_market-cache/{cached,no-store}/<sha256>.json`，按 API 缓存策略分目录；文件索引、查询条件与统计位于 `generated/static-api.json`，一起提交 Git。
+GitHub Actions 在 `node scripts/sync.mjs` 中同步并验证快照后，预生成常用列表、四语言详情、贴纸目录、列表配套贴纸计数、类型定义和健康检查。去重后的 JSON 位于 `public/_market-cache/{cached,no-store}/<sha256>.json`，按 API 缓存策略分目录；候选查询、实际选中的 `nativeRoutes`、文件索引与统计位于 `generated/static-api.json`，一起提交 Git。封面、ZIP、预览图和清单使用列表／详情中的静态地址；兼容旧客户端的跳转 API 由函数处理。
 
-EdgeOne 的 `node scripts/build.mjs` 优先复用这些产物，仅作校验和路由装配；源快照、API／生成器代码、Node 版本或节能开关发生变化时，会离线重建。构建生成忽略的 `.edgeone/routes.json`，保留 CLI 的配置字段，依次执行重定向、`filesystem` 静态文件查找、使用 `has`／`missing` 查询条件的缓存 API 重写和 `/api/*` 函数兜底；内容相同且仅一个查询条件不同的规则会合并，降低原生配置大小。API 响应头通过重写后的缓存目录配置，常用列表维持 60 秒客户端缓存、300 秒共享缓存，健康检查等保留 `no-store`，无需修改 Toys。原生路由能力参见 [构建输出规范](https://pages.edgeone.ai/zh/document/building-output-configuration)。
+EdgeOne 的 `node scripts/build.mjs` 优先复用这些产物，仅作校验和路由装配；源快照、API／生成器代码、Node 版本或节能开关发生变化时，会离线重建。构建生成忽略的 `.edgeone/routes.json`，保留 CLI 的配置字段，依次执行 `filesystem` 静态文件查找、使用 `has`／`missing` 查询条件的缓存 API 重写和 `/api/*` 函数兜底；内容相同且仅一个查询条件不同的规则会合并。`edgeone.json` 同时配置原始 API 路径与缓存文件路径的响应头，常用列表维持 60 秒客户端缓存、300 秒共享缓存，健康检查等保留 `no-store`，避免把 API 按带哈希的静态文件缓存一年。原生路由能力参见 [构建输出规范](https://pages.edgeone.ai/zh/document/building-output-configuration)。
 
 命中静态规则的响应带有 `x-market-cache: static`。搜索、未覆盖的语言／分页／参数组合、未知路由与写请求继续由函数处理；大 ZIP 下载仍由函数按原有方式拼接。配套贴纸计数也预生成，以免列表静态化后每次仍为计数调用函数。HTTP 方法、语言、类型、分级、排序、分页和标签均参与匹配；参数顺序不影响命中。
 
@@ -84,7 +84,7 @@ export const ENERGY_SAVING = false;
 
 需要启用时，只将 `false` 改成 `true`，下次 Actions 同步或构建部署生效。开启后不生成标签专用列表，已有标签 JSON 会从当前产物中清除；列表请求忽略 `query` 和 `tag`，直接返回未按搜索词／标签筛选的完整目录，仍按 `page/pageSize` 分页。排序、普通模组来源、资源类型和内容分级继续生效。静态命中与函数兜底采用同一开关，`/api/health` 的 `energySaving` 可确认当前模式。还原为 `false` 后，下次同步／构建恢复搜索与标签筛选。
 
-预生成器自身限制为 8 MiB JSON、900 个文件、2048 条缓存路由和 1 MiB 原生路由配置；超出时只跳过相应预生成条目，保留函数兜底，不隐藏模组。JSON、路由清单与函数代码均计入最终 1 GB 校验；容量报告的 `staticBytes` 仍表示上游镜像文件，缓存大小另见构建日志、Actions 报告的 `staticApi` 和 `generated/static-api.json`。
+预生成器自身限制为 8 MiB JSON、900 个文件、2048 个候选查询和 1 MiB 候选规则。项目另为原生输出设置 97 条缓存规则、56 KiB 规则内容与 64 KiB 总配置预算：优先固定接口、未筛标签的列表和配套贴纸计数，再按语言、列表条目数选择标签缓存，最后覆盖详情等请求。该预算在免费版部署中验证；更大的完整规则集可能显示部署成功但返回 404。未选中的候选查询、不常见参数和搜索继续使用函数，筛选结果保持完整；函数 JSON 响应带 `X-Market-Cache: function`，便于排查。JSON、路由清单与函数代码均计入最终 1 GB 校验；容量报告的 `staticBytes` 仍表示上游镜像文件，缓存大小另见构建日志、Actions 报告的 `staticApi` 和 `generated/static-api.json`。
 
 ## 容量与大文件
 

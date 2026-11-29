@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MIRROR_LIMIT_BYTES, STATIC_FILE_BYTES } from './policy.mjs';
 import { ENERGY_SAVING } from '../src/settings.js';
-import { prepareStaticApi, staticApiSource, writeEdgeRoutes, edgeRoutes, STATIC_API_PREFIX, STATIC_API_LIMITS } from './static-api.mjs';
+import { prepareStaticApi, staticApiSource, writeEdgeRoutes, edgeRoutes, selectNativeCacheRoutes, NATIVE_CACHE_LIMITS, STATIC_API_PREFIX, STATIC_API_LIMITS } from './static-api.mjs';
 
 export const BUILD_LIMITS = Object.freeze({
   fileBytes: STATIC_FILE_BYTES,
@@ -112,19 +112,16 @@ export async function validateBuild(root, { limits: customLimits = {}, energySav
         requireValue(field.type === 'query' && typeof field.key === 'string', 'Invalid static API query condition');
         if (field.value !== undefined) try { new RegExp(field.value); } catch { throw new Error('Invalid static API query pattern'); }
       }
-      if (route.dest) requireValue(route['server-name'] === 'file' && Object.hasOwn(staticApi.files, route.dest), 'Static API route points to a missing JSON file');
-      else {
-        const location = new Headers(route.headers).get('location');
-        requireValue(route.status === 302 && typeof location === 'string'
-          && /^\/(packages|covers|previews|manifests|api\/downloads)\//.test(location)
-          && !/[\\\x00-\x1f]/.test(location) && !location.split('/').includes('..'), 'Invalid static API redirect');
-      }
+      requireValue(route['server-name'] === 'file' && Object.hasOwn(staticApi.files, route.dest), 'Static API route points to a missing JSON file');
     }
+    const selected = selectNativeCacheRoutes(staticApi);
+    requireValue(JSON.stringify(staticApi.nativeRoutes) === JSON.stringify(selected)
+      && staticApi.stats.nativeRoutes === selected.length, 'Native cache selection is stale or invalid');
     let config = {};
     try { config = JSON.parse(await readFile(path.join(root, 'edgeone.json'), 'utf8')); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
     nativeRouteBytes = Buffer.byteLength(JSON.stringify(edgeRoutes(staticApi, config))) + 1;
-    requireValue(nativeRouteBytes <= STATIC_API_LIMITS.routeBytes, 'Native routes exceed their budget');
+    requireValue(nativeRouteBytes <= NATIVE_CACHE_LIMITS.configBytes, 'Native routes exceed their budget');
   }
   const publicFiles = await walkFiles(publicRoot);
   requireValue(publicFiles.length < limits.files, `Too many static files: ${publicFiles.length}`);
@@ -293,7 +290,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     console.log(`Validated ${result.mods} mods / ${result.resources} resources / ${result.versions} versions / ${result.languages} languages; `
       + `${result.files} assets, ${(result.totalBytes / 1024 ** 2).toFixed(2)} MiB; `
       + `Edge Function source ${(result.bundleBytes / 1024 ** 2).toFixed(2)} MiB. `
-      + `Static API: ${result.staticApi.files} JSON files / ${result.staticApi.routes} routes / ${(result.staticApi.bytes / 1024 ** 2).toFixed(2)} MiB; energy saving ${result.staticApi.energySaving ? 'on' : 'off'}.`);
+      + `Static API: ${result.staticApi.files} JSON files / ${result.staticApi.routes} variants / ${result.staticApi.nativeRoutes} native rules / ${(result.staticApi.bytes / 1024 ** 2).toFixed(2)} MiB; energy saving ${result.staticApi.energySaving ? 'on' : 'off'}.`);
   } catch (error) {
     console.error(`Build validation failed: ${error.message}`);
     process.exitCode = 1;

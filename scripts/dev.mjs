@@ -31,12 +31,7 @@ export async function createDevServer(root, { snapshot, energySaving = ENERGY_SA
       if (!rawPath.startsWith('/') || rawPath.startsWith('//')) return sendError(outgoing, 400, 'invalid_path');
       const cached = staticApi && matchStaticRoute(new Request(`http://${incoming.headers.host}${incoming.url}`, {
         method: incoming.method, headers: incoming.headers,
-      }), staticApi.routes);
-      if (cached?.status === 302) {
-        outgoing.writeHead(302, cached.headers);
-        outgoing.end();
-        return;
-      }
+      }), staticApi.nativeRoutes);
       if (!cached && (rawPath === '/' || rawPath.startsWith('/api/'))) {
         const route = rawPath === '/' ? '/api/health' : incoming.url;
         const controller = new AbortController();
