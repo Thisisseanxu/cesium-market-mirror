@@ -9,7 +9,6 @@ import { readAsset, findPackage, reuseSplitPackage } from './reuse.mjs';
 import { prepareStaticApi } from './static-api.mjs';
 
 export const LANGUAGES = ['zh-Hans', 'zh-Hant', 'en', 'ja'];
-export const MAX_FILE_BYTES = STATIC_FILE_BYTES;
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const STICKER_REVALIDATE_MS = 24 * 60 * 60 * 1000;
@@ -37,7 +36,7 @@ export function safeSegment(value, label = 'identifier') {
   return text;
 }
 
-export function parseResourceTypes(data) {
+function parseResourceTypes(data) {
   const items = Array.isArray(data) ? data : data?.items;
   if (!Array.isArray(items) || items.some(item => !item || typeof item !== 'object'
     || typeof item.type !== 'string')) throw new Error('Invalid resource types response');
@@ -50,7 +49,7 @@ export function parseResourceTypes(data) {
   return items;
 }
 
-export function verifyBytes(bytes, { hash, size, kind = 'package', limit = MAX_FILE_BYTES } = {}) {
+export function verifyBytes(bytes, { hash, size, kind = 'package', limit = STATIC_FILE_BYTES } = {}) {
   if (!bytes.length || bytes.length > limit) throw new Error(`Empty or oversized ${kind}: ${bytes.length}`);
   if (size != null && bytes.length !== size) throw new Error(`Size mismatch: expected ${size}, got ${bytes.length}`);
   const actual = sha256(bytes);
@@ -94,7 +93,7 @@ async function boundedBody(response, limit) {
   return Buffer.concat(chunks, length);
 }
 
-export async function requestBytes(url, { limit = MAX_FILE_BYTES, headers = {}, attempts = 3 } = {}) {
+async function requestBytes(url, { limit = STATIC_FILE_BYTES, headers = {}, attempts = 3 } = {}) {
   let lastError;
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
@@ -114,7 +113,7 @@ async function getJson(url, limit = 8 * 1024 * 1024) {
   return JSON.parse(bytes.toString('utf8'));
 }
 
-async function listAll(base, language, category, json = getJson) {
+async function listAll(base, language, category, json) {
   const items = [];
   const seen = new Set();
   let total;
@@ -366,7 +365,7 @@ export async function syncMirror({ root = ROOT, upstream = process.env.FORGE_UPS
           } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
         }
         metrics.manifestRequests++;
-        const data = await getJson(new URL(version.manifestUrl, `${base}/`).href, MAX_FILE_BYTES);
+        const data = await getJson(new URL(version.manifestUrl, `${base}/`).href, STATIC_FILE_BYTES);
         if (!valid(data)) throw new Error('Resource manifest differs from package metadata');
         const bytes = Buffer.from(JSON.stringify(data));
         const hash = sha256(bytes);

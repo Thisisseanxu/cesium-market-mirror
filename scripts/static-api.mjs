@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename, rm, lstat } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { handleRequest } from '../src/api.js';
 import { ENERGY_SAVING } from '../src/settings.js';
@@ -34,12 +34,11 @@ async function publishCache(root, stage, manifest) {
   const target = join(root, 'public', STATIC_API_PREFIX.slice(1, -1));
   const manifestFile = join(root, 'generated', 'static-api.json');
   const previous = join(stage, 'previous');
-  let hadPrevious = false;
   let backedUp = false;
   let installed = false;
   try {
-    try { await lstat(target); hadPrevious = true; } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    if (hadPrevious) { await rename(target, previous); backedUp = true; }
+    try { await rename(target, previous); backedUp = true; }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
     await rename(join(stage, 'files'), target);
     installed = true;
     // Keep the previous manifest until the complete replacement cache is ready.
@@ -68,7 +67,7 @@ export async function prepareStaticApi(root, snapshot, { energySaving = ENERGY_S
   const files = {};
   const routes = [];
   const counts = new Set();
-  const stats = { responses: 0, listVariants: 0, taggedLists: 0, detailVariants: 0, stickerBatches: 0,
+  const stats = { listVariants: 0, taggedLists: 0, detailVariants: 0, stickerBatches: 0,
     fixedApis: 0, redirects: 0, skipped: 0, bytes: 0, files: 0, routes: 0, routeBytes: 0 };
   const source = await staticApiSource(snapshot, energySaving);
   async function emit(path, params, { missing = [], group, tagged = false } = {}) {
@@ -106,7 +105,6 @@ export async function prepareStaticApi(root, snapshot, { energySaving = ENERGY_S
     }
     routes.push(route);
     stats.routeBytes += routeBytes;
-    stats.responses++;
     if (group) stats[group]++;
     if (tagged) stats.taggedLists++;
     return { data, cached: true };
@@ -137,7 +135,7 @@ export async function prepareStaticApi(root, snapshot, { energySaving = ENERGY_S
       const alias = { ...health, src: '^/$' };
       const bytes = Buffer.byteLength(JSON.stringify(alias)) + 1;
       if (routes.length < limits.routes && stats.routeBytes + bytes <= limits.routeBytes - 16 * 1024) {
-        routes.push(alias); stats.routeBytes += bytes; stats.responses++; stats.fixedApis++;
+        routes.push(alias); stats.routeBytes += bytes; stats.fixedApis++;
       } else stats.skipped++;
     }
     for (const category of ['mods', 'resources']) {

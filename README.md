@@ -46,13 +46,13 @@ npm run dev
 
 保留 `zh-Hans`、`zh-Hant`、`en`、`ja` 四种语言。下载统计与贴纸计数是同步时的上游快照，不代表镜像站实时统计。未知 API 返回 JSON 404，不回退到 HTML。
 
-2026-11-30 核对的上游公开协议仍为 `apiVersion: 1`，资源市场需要 `/api/resource-types` 与 `/api/resources` 两个入口，包括 `card_skin` 和 `audio_skin` 资源类型。类型定义独立同步并存入快照；旧快照可以从已保存的资源列表类型定义提供发现接口。协议依据为 [上游 OpenAPI](https://forge.hiynet.com/openapi/v1.json) 与 Toys 的实际客户端调用。
+资源市场通过 `/api/resource-types` 与 `/api/resources` 初始化；类型定义独立同步，保留安装动作、包限制和清单提示。协议参考 [上游 OpenAPI](https://forge.hiynet.com/openapi/v1.json)。
 
 Toys 2.5.4 将轻度分级称为 `teen`，上游 API 使用 `suggestive`。镜像同时接受这两个查询值，返回给客户端的资源摘要和详情使用 `teen`，以正确显示 R15 标记；快照中保留上游原始分级。`general`、`mature` 分别精确筛选对应分级，未传 `rating` 时显示全部分级。资源默认更新排序与上游一致，精选条目优先；指定名称、下载量或体积排序时使用所选排序。
 
 ### Toys 的搜索与筛选是否联网
 
-以下行为已对照安装版 Toys **2.5.4（`187af20`）** 的嵌入式页面代码、同版本 C# 请求链路核对。资源市场的页面脚本与本地更新后的上游源码一致。
+以下为 Toys 2.5.4 的请求与本地处理方式：
 
 | 操作 | 处理位置 | 目录请求 |
 | --- | --- | --- |
@@ -97,6 +97,10 @@ export const ENERGY_SAVING = false;
 小 ZIP、图片与清单直接由静态服务提供，大 ZIP 的还原会调用 Edge Function；分片读取不访问上游。当前上限内的单包最多需要 47 个分片，低于 EdgeOne 单次函数 64 次 fetch 的限制。平台限制参见 [Edge Functions](https://pages.edgeone.ai/zh/document/edge-functions) 与 [Fetch](https://cloud.tencent.com/document/product/1552/81897)。
 
 1 GB 仅限制当前镜像，不包含 Git 历史、GitHub Actions 缓存或 EdgeOne 历史部署。本项目不会自动删除这些历史数据。
+
+## 本地清理
+
+`.tmp/`、`.cache/` 和 `.edgeone/` 是可删除的临时目录、下载缓存和构建产物，删除后下次同步／构建会自动重建。`public/` 和 `generated/` 是提交 Git、用于部署的镜像数据，应保留；项目无需 `.env` 文件或依赖安装目录。
 
 ## GitHub Actions 定时同步
 
