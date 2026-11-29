@@ -42,12 +42,33 @@ function findDetail(catalog, requestedId) {
   return key === undefined ? undefined : details[key];
 }
 
+function canonicalRating(value) {
+  const rating = fold(value).trim() || 'general';
+  return rating === 'teen' ? 'suggestive' : rating;
+}
+
+function toysResource(item) {
+  // Forge calls this tier "suggestive"; Toys 2.5.4 renders its R15 badge as "teen".
+  return canonicalRating(item.contentRating) === 'suggestive' ? { ...item, contentRating: 'teen' } : item;
+}
+
+function resourceTypes(snapshot) {
+  // Older deployed snapshots already carry the definitions in the canonical list.
+  return snapshot.resourceTypes ?? snapshot.resources?.languages?.['zh-Hans']?.types ?? [];
+}
+
 function listMods(request, url, snapshot, catalog, language, resource = false) {
   const parameters = url.searchParams;
   const query = fold(parameters.get('query')?.trim());
   const tag = fold(parameters.get('tag')?.trim());
   const origin = fold(parameters.get('origin')?.trim());
   const type = fold(parameters.get('type')?.trim());
+  const requestedRating = fold(parameters.get('rating')?.trim());
+  const rating = requestedRating ? canonicalRating(requestedRating) : '';
+  const hosted = fold(parameters.get('hosted')?.trim());
+  if (resource && hosted && !['true', 'false'].includes(hosted)) {
+    return error(request, 400, 'invalid_hosted', 'hosted must be true or false.');
+  }
   const sort = parameters.get('sort');
   const page = positiveInteger(parameters.get('page'), 1);
   const pageSize = positiveInteger(parameters.get('pageSize'), 24, 60);
@@ -57,6 +78,9 @@ function listMods(request, url, snapshot, catalog, language, resource = false) {
   const items = allItems.filter((item) => {
     if (origin && origin !== 'all' && fold(item.origin ?? 'community') !== origin) return false;
     if (resource && type && type !== 'all' && fold(item.type) !== type) return false;
+    if (resource && ['general', 'suggestive', 'mature'].includes(rating)
+      && canonicalRating(item.contentRating) !== rating) return false;
+    if (resource && hosted && Boolean(item.hosted) !== (hosted === 'true')) return false;
     if (tag && !(item.tags ?? []).some((value) => fold(value) === tag)) return false;
     if (!query) return true;
     return [item.id, item.name, item.summary, item.author, ...(item.tags ?? [])]
@@ -72,6 +96,10 @@ function listMods(request, url, snapshot, catalog, language, resource = false) {
       return (Number(right[sort]) || 0) - (Number(left[sort]) || 0)
         || stableOrder(left, right);
     }
+    if (resource && sort === 'size') {
+      return (Number(right.sizeBytes) || 0) - (Number(left.sizeBytes) || 0) || stableOrder(left, right);
+    }
+    if (resource && Boolean(left.featured) !== Boolean(right.featured)) return left.featured ? -1 : 1;
     return (Date.parse(right.updatedAt) || 0) - (Date.parse(left.updatedAt) || 0)
       || stableOrder(left, right);
   });
@@ -83,8 +111,8 @@ function listMods(request, url, snapshot, catalog, language, resource = false) {
     page,
     pageSize,
     tags,
-    ...(resource ? { types: catalog.types ?? [] } : {}),
-    items: items.slice(offset, offset + pageSize),
+    ...(resource ? { types: catalog.types?.length ? catalog.types : resourceTypes(snapshot) } : {}),
+    items: resource ? items.slice(offset, offset + pageSize).map(toysResource) : items.slice(offset, offset + pageSize),
   });
 }
 
@@ -162,6 +190,7 @@ export function handleRequest(request, snapshot, { waitUntil } = {}) {
 
   if (!ready) return error(request, 503, 'snapshot_unavailable', 'Run a successful sync before deploying this mirror.');
   if (pathname === '/api/mods') return listMods(request, url, snapshot, catalog, language);
+  if (pathname === '/api/resource-types') return json(request, resourceTypes(snapshot));
   if (pathname === '/api/resources') return listMods(request, url, snapshot, resourceCatalog, language, true);
   if (pathname === '/api/sync-report') return json(request, { generatedAt: snapshot.generatedAt, ...snapshot.syncReport });
   if (/^\/api\/downloads\/[a-f0-9]{64}\.zip$/.test(pathname)) {
@@ -200,7 +229,7 @@ export function handleRequest(request, snapshot, { waitUntil } = {}) {
     return selected ? redirectToAsset(request, selected.manifestUrl, '/manifests/')
       : error(request, 404, 'version_not_found', 'This version is not mirrored.');
   }
-  if (!match[3]) return json(request, detail);
+  if (!match[3]) return json(request, resource ? toysResource(detail) : detail);
   if (match[3] === 'cover') {
     if (!detail.coverUrl) return error(request, 404, 'cover_not_found', 'This mod has no mirrored cover.');
     return redirectToAsset(request, detail.coverUrl, '/covers/');

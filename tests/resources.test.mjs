@@ -21,7 +21,7 @@ async function fixture(t, { large = false } = {}) {
   const requests = [];
   const packages = { Small: zip(64, 1), Big: zip(1024, 2), Cards: zip(large ? 26 * 1024 ** 2 + 53 : 2048, 3), Audio: zip(256, 4) };
   const types = [{ type: 'card_skin', enabled: true, toysAction: 'install-resource', maxPackageBytes: 1024 ** 3 }, { type: 'audio_skin', enabled: true }];
-  const state = { badManifest: false };
+  const state = { badManifest: false, typeEnvelope: false, badTypes: false };
   const summaries = Object.fromEntries(Object.entries(packages).map(([id, bytes]) => [id, {
     id, name: id, summary: 'preserved', latestVersion: '1.0.0', sha256: hash(bytes), sizeBytes: bytes.length,
     downloadUrl: `/download/${id}`, coverUrl: '/image', tags: ['sample'], origin: id === 'Small' ? 'official' : 'community',
@@ -34,6 +34,7 @@ async function fixture(t, { large = false } = {}) {
     requests.push(path);
     res.setHeader('content-type', 'application/json');
     const send = value => res.end(JSON.stringify(value));
+    if (path === '/api/resource-types') return send(state.badTypes ? { items: 'invalid' } : state.typeEnvelope ? { items: types } : types);
     if (path === '/api/mods' || path === '/api/resources') {
       const resource = path.endsWith('resources');
       return send({ apiVersion: 1, total: 2, items: (resource ? ['Cards', 'Audio'] : ['Small', 'Big']).map(id => summaries[id]),
@@ -74,6 +75,7 @@ async function fixture(t, { large = false } = {}) {
 test('resource market preserves types, four languages, previews and manifests; oversized ZIP downloads byte-identically', async t => {
   const f = await fixture(t, { large: true });
   const snapshot = await syncMirror(f.options);
+  assert.equal(snapshot.resourceTypes[0].toysAction, 'install-resource');
   const validation = await validateBuild(f.root);
   assert.equal(validation.mods, 2);
   assert.equal(validation.resources, 2);
@@ -155,4 +157,17 @@ test('budget includes covers, sticker assets and installation manifests before p
   assert.ok(!f.requests.includes('/download/Audio'));
   assert.ok(!Object.keys(snapshot.files).some(path => path.startsWith('/manifests/')));
   assert.equal((await validateBuild(f.root)).resources, 0);
+});
+
+test('sync snapshots resource-type discovery independently and preserves the previous snapshot on invalid type data', async t => {
+  const f = await fixture(t);
+  const first = await syncMirror(f.options);
+  assert.equal(first.resourceTypes.length, 2);
+  f.state.typeEnvelope = true;
+  const second = await syncMirror(f.options);
+  assert.deepEqual(second.resourceTypes, first.resourceTypes);
+  const previous = await readFile(join(f.root, 'generated/snapshot.js'), 'utf8');
+  f.state.badTypes = true;
+  await assert.rejects(syncMirror(f.options), /Invalid resource types/);
+  assert.equal(await readFile(join(f.root, 'generated/snapshot.js'), 'utf8'), previous);
 });

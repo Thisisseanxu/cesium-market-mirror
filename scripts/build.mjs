@@ -72,6 +72,12 @@ export async function validateBuild(root, { limits: customLimits = {} } = {}) {
     'Snapshot generatedAt must be a valid timestamp');
   requireValue(snapshot.files && typeof snapshot.files === 'object' && !Array.isArray(snapshot.files),
     'Snapshot files index is missing');
+  if (snapshot.resourceTypes !== undefined) {
+    requireValue(Array.isArray(snapshot.resourceTypes) && snapshot.resourceTypes.every(item =>
+      item && typeof item.type === 'string' && /^[A-Za-z0-9_+-][A-Za-z0-9_.+-]*$/.test(item.type))
+      && new Set(snapshot.resourceTypes.map(item => item.type.toLowerCase())).size === snapshot.resourceTypes.length,
+    'Invalid resource types in snapshot');
+  }
   const publicRoot = path.join(root, 'public');
   const publicFiles = await walkFiles(publicRoot);
   requireValue(publicFiles.length < limits.files, `Too many static files: ${publicFiles.length}`);

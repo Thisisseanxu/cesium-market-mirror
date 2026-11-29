@@ -91,6 +91,18 @@ test('rejects version hashes that differ from the mirrored package', async (t) =
   await assert.rejects(validateBuild(root), /Package metadata differs/);
 });
 
+test('rejects malformed or duplicate resource-type definitions while allowing older snapshots', async t => {
+  const { root, snapshot, save } = await fixture(t);
+  for (const resourceTypes of [{ items: [] }, [{ type: '' }], [{ type: 'card_skin' }, { type: 'CARD_SKIN' }]]) {
+    snapshot.resourceTypes = resourceTypes;
+    await save();
+    await assert.rejects(validateBuild(root), /Invalid resource types/);
+  }
+  snapshot.resourceTypes = [{ type: 'card_skin', enabled: true }];
+  await save();
+  await validateBuild(root);
+});
+
 test('local server preserves ZIP bytes, serves root health and refuses encoded traversal', async (t) => {
   const { root, snapshot } = await fixture(t);
   const server = await createDevServer(root, { snapshot });
