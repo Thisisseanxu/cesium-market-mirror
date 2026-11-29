@@ -117,10 +117,32 @@ test('resource market preserves types, four languages, previews and manifests; o
   assert.equal(manifest.sha256, hash(f.packages.Cards));
   assert.equal(manifest.files[0].path, 'skin.json');
 
+  // Actions now keeps only the tiny image index; checkout must suffice for ZIPs and parts.
+  const objectCache = join(f.root, '.cache', 'forge-mirror', 'objects');
+  assert.ok(objectCache.startsWith(f.root + (process.platform === 'win32' ? '\\' : '/')));
+  await rm(objectCache, { recursive: true, force: true });
+  let offset = f.requests.length;
+  await syncMirror(f.options);
+  assert.ok(!f.requests.slice(offset).some(path => /^\/(download|manifest)\//.test(path)), 'tracked packages, parts and manifests avoid downloads');
+  assert.equal((await validateBuild(f.root)).versions, 4);
+  const part = snapshot.downloads[url].parts[0];
+  const partFile = join(f.root, 'public', part.url);
+  const damaged = await readFile(partFile);
+  damaged[damaged.length - 1] ^= 1;
+  await writeFile(partFile, damaged);
+  offset = f.requests.length;
+  await syncMirror(f.options);
+  assert.deepEqual(f.requests.slice(offset).filter(path => path.startsWith('/download/')), ['/download/Cards']);
+  assert.equal(hash(await readFile(partFile)), part.sha256, 'corrupt same-size part is replaced from the verified original ZIP');
+
   const before = await readFile(join(f.root, 'generated/snapshot.js'), 'utf8');
+  const manifestFile = join(f.root, 'public', detail.versions[0].manifestUrl);
+  const manifestBytes = await readFile(manifestFile);
+  await writeFile(manifestFile, 'corrupt');
   f.state.badManifest = true;
   await assert.rejects(syncMirror(f.options), /manifest differs/);
   assert.equal(await readFile(join(f.root, 'generated/snapshot.js'), 'utf8'), before);
+  await writeFile(manifestFile, manifestBytes);
   // Individually valid part hashes are insufficient: build checks the whole ZIP order too.
   snapshot.downloads[url].parts.reverse();
   await writeFile(join(f.root, 'generated/snapshot.js'), `export default ${JSON.stringify(snapshot)};`);

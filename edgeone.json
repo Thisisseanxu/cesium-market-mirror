@@ -1,7 +1,7 @@
 {
   "name": "cesium-market-mirror",
-  "buildCommand": "npm run build",
-  "installCommand": "npm ci",
+  "buildCommand": "node scripts/build.mjs",
+  "installCommand": "node --version",
   "outputDirectory": "./public",
   "nodeVersion": "22.21.1",
   "headers": [

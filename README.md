@@ -1,23 +1,22 @@
 # CesiumLoader 市场镜像
 
-每天同步上游 Forge 的普通模组、资源包目录及其全部已发布版本、封面、预览图、安装清单与贴纸。在当前镜像 1 GB 上限内保留这些内容，ZIP 保持原始字节并核对 SHA-256。GitHub Actions 同步成功后提交 `public/`、`generated/`，EdgeOne Makers 通过 Git 集成自动部署；不提供网站页面。
+每天北京时间 10:00 至次日 01:00，每 3 小时同步上游 Forge 的普通模组、资源包目录及其全部已发布版本、封面、预览图、安装清单与贴纸信息。在当前镜像 1 GB 上限内保留这些内容，ZIP 保持原始字节并核对 SHA-256。GitHub Actions 同步成功且实际内容变化后提交 `public/`、`generated/`，EdgeOne Makers 通过 Git 集成自动部署；不提供网站页面。
 
 ## 本地运行
 
-需要 Node.js 22 或更新版本：
+CI 与 EdgeOne 固定使用 Node.js **22.21.1**。项目只依赖 Node 内置模块，无需安装依赖：
 
 ```powershell
-npm ci
 npm test
 npm run build
 npm run dev
 ```
 
-新检出的仓库已经包含上次成功同步的快照；`npm ci`、测试、构建与本地运行可以使用已有快照，不需要连接上游市场。需要更新到当前市场内容时执行 `npm run sync`。
+新检出的仓库已经包含上次成功同步的快照；测试、构建与本地运行可以使用已有快照，不需要连接上游市场。需要更新到当前市场内容时执行 `npm run sync`。这些 npm 脚本只调用 Node，也可直接执行 `node scripts/sync.mjs`、`node scripts/build.mjs`、`node scripts/dev.mjs`。
 
 同步会访问 `https://forge.hiynet.com` 及其声明的模组包来源。同步器只下载与校验，不加载 DLL。
 
-`public/` 和 `generated/` 是可重新生成、需要提交 Git 的镜像数据；作者、来源、许可证与说明等原始元数据一并保留。`.cache/forge-mirror/` 保存已核验包供后续同步复用，不提交 Git。构建验证现有快照，不会自动联网同步。
+`public/` 和 `generated/` 是可重新生成、需要提交 Git 的镜像数据；作者、来源、许可证与说明等原始元数据一并保留。后续同步优先校验并复用其中的 ZIP、分片、图片与安装清单。`.cache/forge-mirror/` 是忽略的本地缓存，Actions 仅保存其中的图片校验索引，不重复缓存整份镜像。构建验证现有快照，不会自动联网同步。
 
 ## Toys 接入
 
@@ -67,6 +66,8 @@ Toys 2.5.4 将轻度分级称为 `teen`，上游 API 使用 `suggestive`。镜�
 
 资源类型定义由 Toys 在同一市场地址下缓存 5 分钟，资源列表仍按操作重新请求。普通模组目录返回后会另行请求当前页的贴纸计数；封面和贴纸图片有本地文件缓存。这些请求与筛选目录本身应分开计算。
 
+市场贴纸图片并非 Toys 内置资源。Toys 首次使用时从当前市场的 `/stickers/...webp` 下载到本地文件缓存；已有同一路径的非空缓存时直接使用本地虚拟域名地址，不再请求图片服务器。打开贴纸目录仍会查询 `/api/stickers`，网络失败时可回退到缓存目录。镜像以图片 SHA 作为文件名，因此图片实际变化后会得到新路径，Toys 能下载新图片。
+
 ## 容量与大文件
 
 当前镜像上限为 **1,000,000,000 字节（十进制 1 GB）**。同步器为函数和元数据预留 16 MiB，其余预算包含 ZIP／分片、封面、预览图、安装清单和贴纸。先按包大小筛选，再把实际附属资源计入预算，最后构建检查静态文件与函数源码总量。
@@ -79,26 +80,32 @@ Toys 2.5.4 将轻度分级称为 `teen`，上游 API 使用 `suggestive`。镜�
 
 1 GB 仅限制当前镜像，不包含 Git 历史、GitHub Actions 缓存或 EdgeOne 历史部署。本项目不会自动删除这些历史数据。
 
-## GitHub Actions 每日同步
+## GitHub Actions 定时同步
 
-每次默认执行 `npm ci → npm run sync → npm test → npm run build → 提交 public/generated → 上传同步报告`。所有步骤成功后，机器人仅暂存 `public/`、`generated/`；有改动才创建 `chore: sync CesiumLoader market snapshot` 提交，并在 `git pull --rebase` 成功后推送到 `main`，不强制推送。同步、校验或变基冲突会令执行失败，不把不完整快照提交到远端。
+每次直接使用 Node 执行同步、测试和构建校验，省略无依赖安装。所有步骤成功后，机器人仅暂存 `public/`、`generated/`；实际内容有改动才创建 `chore: sync CesiumLoader market snapshot` 提交，并在 `git pull --rebase` 成功后推送到 `main`，不强制推送。同步、校验或变基冲突会令执行失败，不把不完整快照提交到远端。Actions 采用深度为 1 的浅克隆，变基仍会保留并发产生的远端提交。
 
 仓库的 [public](https://github.com/Thisisseanxu/cesium-market-mirror/tree/main/public) 目录包含 ZIP 或其分片以及其他镜像文件，[generated](https://github.com/Thisisseanxu/cesium-market-mirror/tree/main/generated) 包含 API 快照与同步报告。工作流对这两个目录的单独推送设置了 `paths-ignore`，避免递归触发；同步提交不添加跳过 CI 的标记，以便 EdgeOne 接收 Git 更新并自动部署。
 
-Actions 只上传体积很小的 `mirror-sync-report-<运行编号>` 报告 artifact，保留 7 天，避免每天重复保存整份镜像。完整镜像保存在 Git 仓库，不受 artifact 到期影响。
+Actions 只上传 `.cache/forge-mirror/last-sync.json` 作为 `mirror-sync-report-<运行编号>` 报告 artifact，保留 7 天，包含本次检查时间、耗时、实际内容是否变化和请求／缓存命中统计。完整镜像保存在 Git 仓库，不受 artifact 到期影响。
 
-计划为 UTC `19:30`，即北京时间次日 `03:30`，每天一次。GitHub 的计划任务可能排队延迟，不保证准点触发；计划仅在默认分支运行，公开仓库长期无活动可能被 GitHub 自动停用。可在 Actions 页面使用 **Run workflow** 手动恢复或补跑。
+计划为 UTC `0 2,5,8,11,14,17 * * *`，对应北京时间 **10:00、13:00、16:00、19:00、22:00、次日 01:00**；01:00 后不再安排定时同步，直到当天 10:00。每天仍为 6 次，每月约 180～186 次。代码推送和 Actions 页面 **Run workflow** 仍可单独触发同步。GitHub 的计划任务可能排队延迟，不保证准点触发；计划仅在默认分支运行，公开仓库长期无活动可能被 GitHub 自动停用。
 
 Actions 使用仓库自带的 `GITHUB_TOKEN` 和 `contents: write` 权限提交，不需要配置额外的 GitHub Token 或任何 EdgeOne Secret。若开启分支保护，需允许机器人按仓库规则写入 `main`，否则推送会失败；工作流不会绕过保护或强制覆盖提交。
 
-Actions 缓存用于减少重复下载，缓存缺失时仍会校验并补齐全部版本。GitHub Actions 的运行时间、缓存及 artifact 配额由 GitHub 单独计算，不包含在 Makers 免费额度内。ZIP 的版本变化会增加 Git 历史体积，需根据长期使用情况维护仓库。
+同步采用跨市场、跨语言共享的 8 并发队列，所有语言和版本仍完整读取与校验。ZIP 优先从已检出的 `public/` 复用；大包复用分片前，逐片校验并按顺序计算原 ZIP 的完整 SHA。资源安装清单按包 SHA 复用，带完整 SHA 的预览图校验后直接复用；缓存缺失或损坏时再下载并验证。
+
+贴纸目录、计数与新增图片每次同步，已有贴纸图片每 24 小时以 ETag／Last-Modified 向上游重验证一次，同一路径的图片替换最多延迟约 24 小时加调度延迟。新增 URL、缓存丢失或损坏立即下载。无完整 SHA 的封面仍在每次同步时条件验证。Actions 仅缓存很小的 `images.json`（源 URL、SHA、ETag、Last-Modified、最近检查时间），不缓存原始 ZIP 或图片对象。
+
+仅轮询时间变化时，保留 `generated/snapshot.js`、同步报告与 `/api/health` 中原有的 `generatedAt`，避免无内容变化的提交与部署；此时间表示最近一次内容更新，最近一次成功检查时间见 Actions 报告。描述、目录、版本、图片、下载量或贴纸计数等实际内容变化仍会生成新快照。
+
+GitHub Actions 的运行时间、缓存及 artifact 配额由 GitHub 单独计算，不包含在 Makers 免费额度内。ZIP 的版本变化会增加 Git 历史体积，需根据长期使用情况维护仓库。
 
 ## EdgeOne Makers Git 自动部署
 
-创建名为 `cesium-market-mirror` 的 Git 项目，连接 `Thisisseanxu/cesium-market-mirror` 的 `main` 分支，开启生产环境的自动部署，根目录为仓库根目录，框架选择 Other，安装命令为 `npm ci`，构建命令为 `npm run build`，输出目录为 `public`，Node.js 版本为 `22.21.1`。EdgeOne 构建使用仓库中的已校验快照，不会再次联网同步模组。根目录下的 `edge-functions/` 会与静态文件一起部署。
+创建名为 `cesium-market-mirror` 的 Git 项目，连接 `Thisisseanxu/cesium-market-mirror` 的 `main` 分支，开启生产环境的自动部署，根目录为仓库根目录，框架选择 Other，安装命令为 `node --version`（仅确认运行时，无需安装依赖），构建命令为 `node scripts/build.mjs`，输出目录为 `public`，Node.js 版本为 `22.21.1`。EdgeOne 构建使用仓库中的已校验快照，不会再次联网同步模组。根目录下的 `edge-functions/` 会与静态文件一起部署。
 
 确认 GitHub 中 EdgeOne GitHub App 的仓库授权范围包含 `Thisisseanxu/cesium-market-mirror`。自动部署需要这项仓库授权；在 EdgeOne 关联仓库并开启自动部署后，也应核对 GitHub 侧的授权范围。仓库改名或重新创建项目时重新检查，确保后续代码与 Actions 同步提交都能触发部署。
 
 项目不需要业务密钥或自定义运行时环境变量，无需配置 `NODE_ENV` 和 `NODE_VERSION`。Node.js 版本由项目设置与 `edgeone.json` 指定，GitHub Actions 则读取 `.node-version`。
 
-GitHub 仓库变量 `FORGE_UPSTREAM` 仅控制每日同步的上游地址，省略时仍使用默认值 `https://forge.hiynet.com`。无需将其配置到 EdgeOne，也无需在 GitHub Actions 配置 EdgeOne API Token。
+GitHub 仓库变量 `FORGE_UPSTREAM` 仅控制定时同步的上游地址，省略时仍使用默认值 `https://forge.hiynet.com`。无需将其配置到 EdgeOne，也无需在 GitHub Actions 配置 EdgeOne API Token。

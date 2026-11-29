@@ -2,14 +2,31 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile, rename, rm, copyFile, stat, cp } from 'node:fs/promises';
 import { dirname, resolve, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { validateBuild } from './build.mjs';
+import { validateBuild, loadSnapshot } from './build.mjs';
 import { MIRROR_LIMIT_BYTES, STATIC_FILE_BYTES, CHUNK_BYTES, METADATA_RESERVE_BYTES, selectGroups } from './policy.mjs';
 import { openResponse, pause, cachePackage, splitPackage, packageUrl } from './packages.mjs';
+import { readAsset, findPackage, reuseSplitPackage } from './reuse.mjs';
 
 export const LANGUAGES = ['zh-Hans', 'zh-Hant', 'en', 'ja'];
 export const MAX_FILE_BYTES = STATIC_FILE_BYTES;
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const STICKER_REVALIDATE_MS = 24 * 60 * 60 * 1000;
+const imageUrl = (kind, hash) => `/${kind === 'cover' ? 'covers' : kind === 'preview' ? 'previews' : 'stickers'}/${hash}.webp`;
+
+function snapshotContent(snapshot) {
+  // These timestamps describe polling, not catalogue or reaction content.
+  const { generatedAt, ...content } = snapshot;
+  for (const name of ['stickerCatalog', 'modStickers']) {
+    if (content[name]) {
+      const { generatedAt, ...data } = content[name];
+      content[name] = data;
+    }
+  }
+  const canonical = value => Array.isArray(value) ? value.map(canonical)
+    : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+  return JSON.stringify(canonical(content));
+}
 
 export function safeSegment(value, label = 'identifier') {
   const text = String(value ?? '');
@@ -96,12 +113,12 @@ async function getJson(url, limit = 8 * 1024 * 1024) {
   return JSON.parse(bytes.toString('utf8'));
 }
 
-async function listAll(base, language, category) {
+async function listAll(base, language, category, json = getJson) {
   const items = [];
   const seen = new Set();
   let total;
   for (let page = 1; page <= 1000; page++) {
-    const data = await getJson(`${base}/api/${category}?lang=${language}&sort=name&page=${page}&pageSize=60`);
+    const data = await json(`${base}/api/${category}?lang=${language}&sort=name&page=${page}&pageSize=60`);
     if (data.apiVersion !== 1 || !Array.isArray(data.items) || !Number.isSafeInteger(data.total)
       || data.total < 0 || (category === 'mods' && data.total === 0)) throw new Error('Invalid/empty market list');
     total ??= data.total;
@@ -122,7 +139,12 @@ async function listAll(base, language, category) {
 }
 
 async function exists(path) { try { return await stat(path); } catch (error) { if (error.code === 'ENOENT') return null; throw error; } }
-async function readJsonOr(path, fallback) { try { return JSON.parse(await readFile(path, 'utf8')); } catch (error) { if (error.code === 'ENOENT') return fallback; throw error; } }
+async function readJsonOr(path, fallback) {
+  try {
+    const value = JSON.parse(await readFile(path, 'utf8'));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : fallback;
+  } catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return fallback; throw error; }
+}
 
 async function publishStage(root, stage) {
   const backup = join(stage, 'previous');
@@ -146,9 +168,13 @@ async function publishStage(root, stage) {
   }
 }
 
-export async function syncMirror({ root = ROOT, upstream = process.env.FORGE_UPSTREAM || 'https://forge.hiynet.com', concurrency = 4,
-  budgetBytes = MIRROR_LIMIT_BYTES - METADATA_RESERVE_BYTES, log = console.log } = {}) {
+export async function syncMirror({ root = ROOT, upstream = process.env.FORGE_UPSTREAM || 'https://forge.hiynet.com', concurrency = 8,
+  budgetBytes = MIRROR_LIMIT_BYTES - METADATA_RESERVE_BYTES, log = console.log, now = Date.now } = {}) {
   root = resolve(root);
+  const started = performance.now();
+  const checkedAt = new Date(now()).toISOString();
+  const checkedTime = Date.parse(checkedAt);
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 16) throw new Error('Invalid concurrency');
   const origin = new URL(upstream);
   if (!['https:', 'http:'].includes(origin.protocol) || origin.username || origin.password || origin.search || origin.hash) throw new Error('Invalid FORGE_UPSTREAM');
   const base = origin.href.replace(/\/$/, '');
@@ -159,6 +185,13 @@ export async function syncMirror({ root = ROOT, upstream = process.env.FORGE_UPS
   await mkdir(join(stage, 'generated'), { recursive: true });
   await mkdir(join(cacheRoot, 'objects'), { recursive: true });
   const cacheIndex = await readJsonOr(join(cacheRoot, 'images.json'), {});
+  let previous;
+  try { previous = await loadSnapshot(root); }
+  catch (error) { if (error.code !== 'ENOENT') log('Previous snapshot unavailable; rebuilding from verified files and upstream.'); }
+  const usedImages = new Set();
+  const metrics = { metadataRequests: 0, imageRequests: 0, immutableImageHits: 0, stickerImageHits: 0,
+    manifestRequests: 0, manifestHits: 0, packageRequests: 0, trackedPackageHits: 0, trackedSplitHits: 0 };
+  const json = (url, limit) => { metrics.metadataRequests++; return getJson(url, limit); };
   const files = {};
   const pendingImages = new Map();
   const objectWrites = new Map();
@@ -169,12 +202,16 @@ export async function syncMirror({ root = ROOT, upstream = process.env.FORGE_UPS
     if (!objectWrites.has(hash)) objectWrites.set(hash, writeFile(path, bytes).then(() => path));
     return objectWrites.get(hash);
   }
-  async function readCached(hash, options) {
+  async function readCached(hash, kind, limit) {
     if (!/^[a-f0-9]{64}$/.test(hash ?? '')) return null;
+    const deployed = await readAsset(root, imageUrl(kind, hash), { sha256: hash }, limit);
+    if (deployed) {
+      try { verifyBytes(deployed.bytes, { kind, limit, hash }); return deployed; } catch { /* Try the object cache. */ }
+    }
     try {
       const path = join(cacheRoot, 'objects', hash);
       const bytes = await readFile(path);
-      verifyBytes(bytes, { ...options, hash });
+      verifyBytes(bytes, { kind, limit, hash });
       return { bytes, path };
     } catch { return null; }
   }
@@ -187,29 +224,47 @@ export async function syncMirror({ root = ROOT, upstream = process.env.FORGE_UPS
     })());
     await outputWrites.get(url);
   }
-  async function image(source, kind) {
+  async function image(source, kind, expectedHash) {
     if (!source) return null;
-    const absolute = new URL(source, `${base}/`).href;
+    const parsed = new URL(source, `${base}/`);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('Invalid image URL');
+    const absolute = parsed.href;
+    usedImages.add(absolute);
+    const immutableHash = expectedHash?.toLowerCase()
+      || /\/([a-f0-9]{64})(?:\.webp)?$/i.exec(parsed.pathname)?.[1].toLowerCase();
+    if (immutableHash && !/^[a-f0-9]{64}$/.test(immutableHash)) throw new Error('Invalid image hash');
     const key = `${kind}:${absolute}`;
     if (pendingImages.has(key)) return pendingImages.get(key);
     const promise = (async () => {
       const previous = cacheIndex[absolute];
       const limit = kind === 'sticker' ? 2 * 1024 * 1024 : 8 * 1024 * 1024;
-      const cached = await readCached(previous?.hash, { kind, limit });
+      const cached = await readCached(immutableHash || previous?.hash, kind, limit);
+      const age = checkedTime - Date.parse(previous?.checkedAt);
+      const recentSticker = kind === 'sticker' && age >= 0 && age < STICKER_REVALIDATE_MS;
+      if (cached && (immutableHash || recentSticker)) {
+        if (immutableHash) metrics.immutableImageHits++; else metrics.stickerImageHits++;
+        const hash = immutableHash || previous.hash;
+        const url = imageUrl(kind, hash);
+        await outputFile(url, cached.path, hash, cached.bytes.length, kind);
+        cacheIndex[absolute] = { ...previous, hash };
+        return url;
+      }
       const headers = {};
       if (cached && previous.etag) headers['if-none-match'] = previous.etag;
       if (cached && previous.modified) headers['if-modified-since'] = previous.modified;
+      metrics.imageRequests++;
       const response = await requestBytes(absolute, { headers, limit });
       const bytes = response.notModified ? cached?.bytes : response.bytes;
       if (!bytes) throw new Error('Unexpected 304 without cached image');
-      const hash = verifyBytes(bytes, { kind });
-      const objectPath = await cacheObject(bytes, hash);
-      const url = `/${kind === 'cover' ? 'covers' : kind === 'preview' ? 'previews' : 'stickers'}/${hash}.webp`;
+      const hash = verifyBytes(bytes, { kind, hash: immutableHash, limit });
+      const objectPath = response.notModified ? cached.path : await cacheObject(bytes, hash);
+      const url = imageUrl(kind, hash);
       await outputFile(url, objectPath, hash, bytes.length, kind);
       cacheIndex[absolute] = {
         hash,
         etag: response.notModified ? previous?.etag || '' : response.headers.get('etag') || '',
         modified: response.notModified ? previous?.modified || '' : response.headers.get('last-modified') || '',
+        checkedAt,
       };
       return url;
     })();
@@ -218,22 +273,32 @@ export async function syncMirror({ root = ROOT, upstream = process.env.FORGE_UPS
   }
 
   try {
-    const resourceTypes = parseResourceTypes(await getJson(`${base}/api/resource-types`));
+    const resourceTypes = parseResourceTypes(await json(`${base}/api/resource-types`));
     const markets = {};
     const groups = [];
+    const catalogs = ['mods', 'resources'].flatMap(category => LANGUAGES.map(language => ({ category, language })));
+    const listings = await mapLimit(catalogs, concurrency, async ({ category, language }) => {
+      log(`Reading ${language} ${category} catalogue…`);
+      const data = await listAll(base, language, category, json);
+      return { category, language, ...data };
+    });
+    for (const category of ['mods', 'resources']) markets[category] = {};
+    for (const { category, language, items, types } of listings) {
+      markets[category][language] = { items, details: {}, ...(category === 'resources' ? { types } : {}) };
+    }
+    // One shared queue across languages and markets; no nested concurrency multiplier.
+    await mapLimit(listings.flatMap(catalog => catalog.items.map(item => ({ ...catalog, item }))), concurrency,
+      async ({ category, language, item }) => {
+        const detail = await json(`${base}/api/${category}/${encodeURIComponent(item.id)}?lang=${language}`);
+        if (detail.id !== item.id || !Array.isArray(detail.versions) || !detail.versions.length) throw new Error(`Invalid detail: ${item.id}`);
+        markets[category][language].details[item.id] = detail;
+      });
+    for (const { category, language, items } of listings) {
+      const catalog = markets[category][language];
+      catalog.details = Object.fromEntries(items.map(item => [item.id, catalog.details[item.id]]));
+    }
     for (const category of ['mods', 'resources']) {
-      const languages = markets[category] = {};
-      for (const language of LANGUAGES) {
-        log(`Reading ${language} ${category} catalogue…`);
-        const { items, types } = await listAll(base, language, category);
-        const details = await mapLimit(items, concurrency, async item => {
-          const detail = await getJson(`${base}/api/${category}/${encodeURIComponent(item.id)}?lang=${language}`);
-          if (detail.id !== item.id || !Array.isArray(detail.versions) || !detail.versions.length) throw new Error(`Invalid detail: ${item.id}`);
-          return detail;
-        });
-        languages[language] = { items, details: Object.fromEntries(details.map(item => [item.id, item])),
-          ...(category === 'resources' ? { types } : {}) };
-      }
+      const languages = markets[category];
       const canonical = languages['zh-Hans'];
       const ids = canonical.items.map(item => item.id).sort();
       for (const language of LANGUAGES) {
@@ -284,12 +349,26 @@ export async function syncMirror({ root = ROOT, upstream = process.env.FORGE_UPS
     async function manifest(version) {
       if (!version.manifestUrl) throw new Error('Resource package manifest missing');
       if (!manifestWrites.has(version.sha256)) manifestWrites.set(version.sha256, (async () => {
+        const valid = data => data?.sha256?.toLowerCase() === version.sha256 && data.packageSize === version.sizeBytes
+          && Array.isArray(data.files) && data.fileCount === data.files.length;
+        const url = `/manifests/${version.sha256}.json`;
+        const cached = previous?.upstream === base
+          ? await readAsset(root, url, previous.files?.[url]) : null;
+        if (cached) {
+          try {
+            const data = JSON.parse(cached.bytes.toString('utf8'));
+            if (valid(data)) {
+              await outputFile(url, cached.path, sha256(cached.bytes), cached.bytes.length, 'manifest');
+              metrics.manifestHits++;
+              return url;
+            }
+          } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+        }
+        metrics.manifestRequests++;
         const data = await getJson(new URL(version.manifestUrl, `${base}/`).href, MAX_FILE_BYTES);
-        if (data.sha256?.toLowerCase() !== version.sha256 || data.packageSize !== version.sizeBytes
-          || !Array.isArray(data.files) || data.fileCount !== data.files.length) throw new Error('Resource manifest differs from package metadata');
+        if (!valid(data)) throw new Error('Resource manifest differs from package metadata');
         const bytes = Buffer.from(JSON.stringify(data));
         const hash = sha256(bytes);
-        const url = `/manifests/${version.sha256}.json`;
         await outputFile(url, await cacheObject(bytes, hash), hash, bytes.length, 'manifest');
         return url;
       })());
@@ -303,7 +382,7 @@ export async function syncMirror({ root = ROOT, upstream = process.env.FORGE_UPS
         detail.coverUrl = add(await image(detail.coverUrl, 'cover'));
         catalog.items.find(item => item.id === group.id).coverUrl = detail.coverUrl;
         for (const preview of detail.previews ?? []) {
-          preview.url = add(await image(preview.url, 'preview'));
+          preview.url = add(await image(preview.url, 'preview', preview.sha256));
           if (preview.sha256 && files[preview.url].sha256 !== preview.sha256.toLowerCase()) throw new Error('Preview SHA-256 mismatch');
         }
         for (const version of detail.versions) {
@@ -311,7 +390,7 @@ export async function syncMirror({ root = ROOT, upstream = process.env.FORGE_UPS
         }
       }
     });
-    const stickerCatalog = await getJson(`${base}/api/stickers`);
+    const stickerCatalog = await json(`${base}/api/stickers`);
     if (!Array.isArray(stickerCatalog.items) || !Array.isArray(stickerCatalog.groups) || stickerCatalog.items.length !== stickerCatalog.total) throw new Error('Invalid sticker catalogue');
     log(`Mirroring ${stickerCatalog.total} stickers…`);
     let mirroredStickers = 0;
@@ -323,9 +402,9 @@ export async function syncMirror({ root = ROOT, upstream = process.env.FORGE_UPS
       if (mirroredStickers % 100 === 0 || mirroredStickers === stickerCatalog.total) log(`Stickers: ${mirroredStickers}/${stickerCatalog.total}`);
     });
     const ids = preliminary.retained.filter(g => g.kind === 'mod').map(g => g.id);
-    const modStickers = { generatedAt: new Date().toISOString(), items: [] };
+    const modStickers = { generatedAt: checkedAt, items: [] };
     for (let offset = 0; offset < ids.length; offset += 100) {
-      const data = await getJson(`${base}/api/mod-stickers?modIds=${encodeURIComponent(ids.slice(offset, offset + 100).join(','))}`);
+      const data = await json(`${base}/api/mod-stickers?modIds=${encodeURIComponent(ids.slice(offset, offset + 100).join(','))}`);
       if (!Array.isArray(data.items)) throw new Error('Invalid sticker reactions');
       modStickers.items.push(...data.items);
     }
@@ -352,19 +431,32 @@ export async function syncMirror({ root = ROOT, upstream = process.env.FORGE_UPS
     const downloads = {};
     const packageWrites = new Map();
     const splits = new Map();
+    function packageFile(group, version) {
+      if (!packageWrites.has(version.sha256)) packageWrites.set(version.sha256, (async () => {
+        if (version.sizeBytes <= STATIC_FILE_BYTES) {
+          const filename = await findPackage(root, packageUrl(group, version), version, previous);
+          if (filename) { metrics.trackedPackageHits++; return filename; }
+        }
+        return cachePackage(new URL(version.downloadUrl, `${base}/`).href, version, join(cacheRoot, 'objects'),
+          { onDownload: () => { metrics.packageRequests++; } });
+      })());
+      return packageWrites.get(version.sha256);
+    }
     log(`Mirroring ${retained.filter(g => g.kind === 'mod').length} mods / ${retained.filter(g => g.kind === 'resource').length} resources…`);
     await mapLimit(retained.flatMap(group => group.versions.map(version => ({ group, version }))), concurrency, async ({ group, version }) => {
       const hash = version.sha256;
-      if (!packageWrites.has(hash)) packageWrites.set(hash, cachePackage(new URL(version.downloadUrl, `${base}/`).href, version, join(cacheRoot, 'objects')));
-      const filename = await packageWrites.get(hash);
       const url = packageUrl(group, version);
       version.mirrorUrl = url;
       if (version.sizeBytes <= STATIC_FILE_BYTES) {
-        await outputFile(url, filename, hash, version.sizeBytes, 'package');
+        await outputFile(url, await packageFile(group, version), hash, version.sizeBytes, 'package');
       } else {
-        if (!splits.has(hash)) splits.set(hash, splitPackage(filename, version, join(stage, 'public'), (url, sha256, sizeBytes, kind) => {
-          files[url] = { sha256, sizeBytes, kind };
-        }));
+        if (!splits.has(hash)) splits.set(hash, (async () => {
+          const reused = await reuseSplitPackage(root, version, previous?.downloads?.[url], outputFile);
+          if (reused) { metrics.trackedSplitHits++; return reused; }
+          return splitPackage(await packageFile(group, version), version, join(stage, 'public'), (url, sha256, sizeBytes, kind) => {
+            files[url] = { sha256, sizeBytes, kind };
+          });
+        })());
         downloads[url] = { sha256: hash, sizeBytes: version.sizeBytes,
           filename: `${group.id}-${version.version}.zip`, parts: await splits.get(hash) };
       }
@@ -389,18 +481,29 @@ export async function syncMirror({ root = ROOT, upstream = process.env.FORGE_UPS
     const syncReport = { limitBytes: MIRROR_LIMIT_BYTES, staticBudgetBytes: budgetBytes,
       reservedBytes: METADATA_RESERVE_BYTES, staticBytes,
       mods: retainedModIds.size, resources: retained.filter(g => g.kind === 'resource').length, skipped };
-    const snapshot = { schemaVersion: 1, upstream: base, generatedAt: new Date().toISOString(),
+    let snapshot = { schemaVersion: 1, upstream: base, generatedAt: checkedAt,
       languages: markets.mods, resources: { languages: markets.resources }, resourceTypes,
-      downloads, stickerCatalog, modStickers, syncReport, files };
+      downloads: Object.fromEntries(Object.entries(downloads).sort()), stickerCatalog, modStickers, syncReport,
+      files: Object.fromEntries(Object.entries(files).sort()) };
+    const unchanged = !!previous && snapshotContent(snapshot) === snapshotContent(previous);
+    if (unchanged) {
+      snapshot = previous;
+      log('Catalogue, counts and files unchanged; preserving the published snapshot timestamp.');
+    }
     const moduleText = `// Generated by npm run sync. Do not edit.\nexport default ${JSON.stringify(snapshot)};\n`;
     if (Buffer.byteLength(moduleText) > 4.4 * 1024 * 1024) throw new Error('Snapshot exceeds Edge Functions bundle budget');
-    await writeFile(join(stage, 'generated', 'snapshot.js'), moduleText);
-    await writeFile(join(stage, 'generated', 'sync-report.json'), JSON.stringify({ generatedAt: snapshot.generatedAt, ...syncReport }, null, 2) + '\n');
+    if (unchanged) await copyFile(join(root, 'generated', 'snapshot.js'), join(stage, 'generated', 'snapshot.js'));
+    else await writeFile(join(stage, 'generated', 'snapshot.js'), moduleText);
+    await writeFile(join(stage, 'generated', 'sync-report.json'), JSON.stringify({ generatedAt: snapshot.generatedAt, ...snapshot.syncReport }, null, 2) + '\n');
     // Validate the complete staged deployment before replacing either live folder.
     await cp(join(ROOT, 'src'), join(stage, 'src'), { recursive: true });
     await validateBuild(stage);
+    await writeFile(join(cacheRoot, 'images.json'), JSON.stringify(Object.fromEntries([...usedImages].sort().map(url => [url, cacheIndex[url]]))));
+    const runReport = { checkedAt, completedAt: new Date(now()).toISOString(), unchanged, generatedAt: snapshot.generatedAt,
+      elapsedMs: Math.round(performance.now() - started), concurrency, ...syncReport, requests: metrics };
+    await writeFile(join(cacheRoot, 'last-sync.json'), JSON.stringify(runReport, null, 2) + '\n');
     await publishStage(root, stage);
-    await writeFile(join(cacheRoot, 'images.json'), JSON.stringify(cacheIndex));
+    log(`Sync requests/cache hits: ${JSON.stringify(metrics)}; ${runReport.elapsedMs} ms.`);
     log(`Synced ${syncReport.mods} mods, ${syncReport.resources} resources, ${retained.reduce((n, g) => n + g.versions.length, 0)} versions, ${stickerCatalog.total} stickers; ${(staticBytes / 1024 ** 2).toFixed(2)} MiB static files; skipped ${skipped.length} items.`);
     return snapshot;
   } finally {

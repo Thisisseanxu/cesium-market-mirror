@@ -43,7 +43,7 @@ export async function verifyPackageFile(filename, { sha256, sizeBytes }) {
 }
 
 /** Stream to disk, then publish the verified cache object atomically. */
-export async function cachePackage(url, metadata, objectsRoot) {
+export async function cachePackage(url, metadata, objectsRoot, { onDownload = () => {} } = {}) {
   const filename = join(objectsRoot, metadata.sha256.toLowerCase());
   try { await verifyPackageFile(filename, metadata); return filename; } catch { /* Replace missing/corrupt cache. */ }
   let lastError;
@@ -51,6 +51,7 @@ export async function cachePackage(url, metadata, objectsRoot) {
     const temp = `${filename}.${randomUUID()}.tmp`;
     let handle;
     try {
+      onDownload();
       const response = await openResponse(url, { timeout: 10 * 60_000 });
       if (!response.body) throw new Error('Empty package body');
       const declared = response.headers.get('content-length');

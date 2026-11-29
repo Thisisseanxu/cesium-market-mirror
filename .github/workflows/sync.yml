@@ -2,8 +2,8 @@ name: Sync CesiumLoader market mirror
 
 on:
   schedule:
-    # UTC 19:30 = Asia/Shanghai 03:30 on the following calendar day.
-    - cron: '30 19 * * *'
+    # Asia/Shanghai 10:00, 13:00, 16:00, 19:00, 22:00, then 01:00 the next day.
+    - cron: '0 2,5,8,11,14,17 * * *'
   workflow_dispatch:
   push:
     branches: [main]
@@ -29,33 +29,29 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: main
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version-file: '.node-version'
-          cache: npm
 
-      - name: Restore verified package cache
+      - name: Restore image validation metadata
         uses: actions/cache@v4
         with:
-          path: .cache/forge-mirror
-          key: ${{ runner.os }}-forge-packages-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .cache/forge-mirror/images.json
+          key: ${{ runner.os }}-forge-image-index-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ${{ runner.os }}-forge-packages-v1-
-
-      - name: Install dependencies
-        run: npm ci
+            ${{ runner.os }}-forge-image-index-v2-
 
       - name: Synchronize mods and resources within the 1 GB budget
-        run: npm run sync
+        run: node scripts/sync.mjs
 
       - name: Run compatibility and synchronization tests
-        run: npm test
+        run: node --test tests/*.test.*
 
       - name: Validate deployable snapshot and files
-        run: npm run build
+        run: node scripts/build.mjs
 
       - name: Commit synchronized mirror files
         shell: bash
@@ -77,4 +73,4 @@ jobs:
           name: mirror-sync-report-${{ github.run_id }}
           retention-days: 7
           if-no-files-found: error
-          path: generated/sync-report.json
+          path: .cache/forge-mirror/last-sync.json

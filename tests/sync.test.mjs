@@ -76,6 +76,12 @@ test('full sync mirrors four languages and all versions; restores corrupt cache;
   const imageCache = join(root, '.cache', 'forge-mirror', 'objects', hash(webp));
   await writeFile(packageCache, 'corrupt');
   await writeFile(imageCache, 'corrupt');
+  const corruptPublished = async () => {
+    for (const [url, file] of Object.entries(snapshot.files)) {
+      if (file.kind === 'package' || file.kind === 'cover' || file.kind === 'sticker') await writeFile(join(root, 'public', url), 'corrupt');
+    }
+  };
+  await corruptPublished();
   await syncMirror(options);
   assert.deepEqual(await readFile(packageCache), zip);
   assert.deepEqual(await readFile(imageCache), webp);
@@ -85,6 +91,7 @@ test('full sync mirrors four languages and all versions; restores corrupt cache;
   assert.equal(await readFile(join(root, 'generated', 'snapshot.js'), 'utf8'), lastSnapshot);
   staleSummary = false;
   await writeFile(packageCache, 'corrupt');
+  await corruptPublished();
   corrupt = true;
   await assert.rejects(syncMirror(options), /Size mismatch|SHA-256 mismatch/);
   assert.equal(await readFile(join(root, 'generated', 'snapshot.js'), 'utf8'), lastSnapshot);
