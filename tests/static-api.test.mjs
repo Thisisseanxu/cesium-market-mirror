@@ -108,6 +108,9 @@ test('all generated responses and native conditions agree with the fallback API,
   assert.ok(filesystem > native.routes.findIndex(route => route.dest?.startsWith(STATIC_API_PREFIX)), 'cached rewrites run before static file lookup');
   assert.ok(filesystem < native.routes.findIndex(route => route['server-name'] === 'edge'), 'static file lookup runs before function fallbacks');
   assert.equal(native.routes.filter(route => route.handle === 'filesystem').length, 1, 'the platform requires one filesystem phase');
+  assert.deepEqual(native.conf.headers, JSON.parse(await readFile(join(f.root, 'edgeone.json'), 'utf8')).headers, 'the final output retains the CLI configuration envelope');
+  assert.deepEqual(native.conf.redirects, []);
+  assert.deepEqual(native.conf.caches, []);
   assert.ok(native.routes.some(route => route.continue && route.headers?.['Cache-Control']?.includes('no-transform')), 'chunk cache headers survive custom routing');
 });
 
@@ -189,7 +192,8 @@ test('build reuses current Actions output and rejects corruption/staleness; boun
   assert.equal(matchStaticRoute(request(canonical('mods')), limited.routes), undefined);
   await validateBuild(f.root, normal);
   const native = edgeRoutes(limited);
-  assert.equal(native.routes.at(-1)['server-name'], 'file');
+  assert.deepEqual(native.routes[limited.routes.length], { handle: 'filesystem' });
+  assert.ok(native.routes.slice(limited.routes.length + 1).every(route => route['server-name'] === 'edge'));
 });
 
 test('failed cache-index publication restores the previous complete JSON directory', async t => {

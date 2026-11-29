@@ -208,8 +208,10 @@ export function edgeRoutes(manifest, config = {}) {
   });
   return { version: 3, routes: [...headers, ...manifest.routes,
     { handle: 'filesystem' },
-    { src: '^/api/(.*)$', 'server-name': 'edge' }, { src: '^/$', 'server-name': 'edge' },
-    { src: '/.*', 'server-name': 'file' }] };
+    { src: '^/api/(.*)$', 'server-name': 'edge' }, { src: '^/$', 'server-name': 'edge' }],
+  conf: { headers: config.headers ?? [], redirects: [], caches: [],
+    ...Object.fromEntries(['buildCommand', 'installCommand', 'outputDirectory', 'nodeVersion']
+      .filter(key => config[key] !== undefined).map(key => [key, config[key]])) } };
 }
 
 export async function writeEdgeRoutes(root, manifest) {
