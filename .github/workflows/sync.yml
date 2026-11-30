@@ -2,8 +2,8 @@ name: Sync CesiumLoader market mirror
 
 on:
   schedule:
-    # Asia/Shanghai 10:00, 13:00, 16:00, 19:00, 22:00, then 01:00 the next day.
-    - cron: '0 2,5,8,11,14,17 * * *'
+    # Asia/Shanghai 09:00, 13:00, 17:00, 21:00, then 01:00 the next day (five runs).
+    - cron: '0 1,5,9,13,17 * * *'
   workflow_dispatch:
   push:
     branches: [main]

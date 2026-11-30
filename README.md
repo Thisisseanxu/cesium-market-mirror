@@ -1,6 +1,6 @@
 # CesiumLoader 市场镜像
 
-每天北京时间 10:00 至次日 01:00，每 3 小时同步上游 Forge 的普通模组、资源包目录及其全部已发布版本、封面、预览图、安装清单与贴纸信息。在当前镜像 1 GB 上限内保留这些内容，ZIP 保持原始字节并核对 SHA-256。GitHub Actions 同步成功且实际内容变化后提交 `public/`、`generated/`，EdgeOne Makers 通过 Git 集成自动部署；不提供网站页面。
+每天北京时间 09:00 至次日 01:00，每 4 小时同步一次，每日共 5 次，读取上游 Forge 的普通模组、资源包目录及其全部已发布版本、封面、预览图、安装清单与贴纸信息。在当前镜像 1 GB 上限内保留这些内容，ZIP 保持原始字节并核对 SHA-256。GitHub Actions 同步成功且实际内容变化后提交 `public/`、`generated/`，EdgeOne Makers 通过 Git 集成自动部署；不提供网站页面。
 
 ## 本地运行
 
@@ -76,13 +76,13 @@ EdgeOne 的 `node scripts/build.mjs` 优先复用这些产物，校验文件后�
 
 平台实测中，根路由的 `has`／`missing` 条件未命中时，GET 请求可能进入文件服务并返回 404，无法可靠回退到函数。因此当前不部署原生条件查询规则，保留可靠的函数入口。固定接口与直接静态文件带 `x-market-cache: static`；函数命中预生成 JSON 时带 `function-precomputed`，搜索或其他组合使用快照计算时带 `function`。**条件查询仍会调用一次函数，预生成减少的是计算，不能据此按零函数调用估算额度。** 大 ZIP 拼接也由函数处理。HTTP 方法、语言、类型、分级、排序、分页和标签均参与精确匹配；参数顺序不影响命中。
 
-节能开关在 `src/settings.js`，默认**关闭**：
+节能开关在 `src/settings.js`，当前**开启**：
 
 ```js
-export const ENERGY_SAVING = false;
+export const ENERGY_SAVING = true;
 ```
 
-需要启用时，只将 `false` 改成 `true`，下次 Actions 同步或构建部署生效。开启后不生成标签专用列表，已有标签 JSON 会从当前产物中清除；列表请求忽略 `query` 和 `tag`，直接返回未按搜索词／标签筛选的完整目录，仍按 `page/pageSize` 分页。排序、普通模组来源、资源类型和内容分级继续生效。静态命中与函数兜底采用同一开关，`/api/health` 的 `energySaving` 可确认当前模式。还原为 `false` 后，下次同步／构建恢复搜索与标签筛选。
+修改开关后，下次 Actions 同步或构建部署生效。开启后不生成标签专用列表，已有标签 JSON 会从当前产物中清除；列表请求忽略 `query` 和 `tag`，直接返回未按搜索词／标签筛选的完整目录，仍按 `page/pageSize` 分页。排序、普通模组来源、资源类型和内容分级继续生效。静态命中与函数兜底采用同一开关，`/api/health` 的 `energySaving` 可确认当前模式。改为 `false` 后，下次同步／构建恢复搜索与标签筛选。
 
 预生成器自身限制为 8 MiB JSON、900 个文件、2048 个候选查询和 1 MiB 候选规则；原生固定接口配置另限制在 64 KiB 内。超出预生成预算的组合继续使用快照计算，不隐藏模组。JSON、查询索引、路由清单与函数代码均计入最终 1 GB 校验；容量报告的 `staticBytes` 仍表示上游镜像文件，缓存大小另见构建日志、Actions 报告的 `staticApi` 和 `generated/static-api.json`。构建输出格式参见 [构建输出规范](https://pages.edgeone.ai/zh/document/building-output-configuration)。
 
@@ -110,7 +110,7 @@ export const ENERGY_SAVING = false;
 
 Actions 只上传 `.cache/forge-mirror/last-sync.json` 作为 `mirror-sync-report-<运行编号>` 报告 artifact，保留 7 天，包含本次检查时间、耗时、实际内容是否变化和请求／缓存命中统计。完整镜像保存在 Git 仓库，不受 artifact 到期影响。
 
-计划为 UTC `0 2,5,8,11,14,17 * * *`，对应北京时间 **10:00、13:00、16:00、19:00、22:00、次日 01:00**；01:00 后不再安排定时同步，直到当天 10:00。每天仍为 6 次，每月约 180～186 次。代码推送和 Actions 页面 **Run workflow** 仍可单独触发同步。GitHub 的计划任务可能排队延迟，不保证准点触发；计划仅在默认分支运行，公开仓库长期无活动可能被 GitHub 自动停用。
+计划为 UTC `0 1,5,9,13,17 * * *`，对应北京时间 **09:00、13:00、17:00、21:00、次日 01:00**；01:00 后不再安排定时同步，直到当天 09:00。每天 5 次，按 30 天计算每月 150 次。代码推送和 Actions 页面 **Run workflow** 仍可单独触发同步。GitHub 的计划任务可能排队延迟，不保证准点触发；计划仅在默认分支运行，公开仓库长期无活动可能被 GitHub 自动停用。
 
 Actions 使用仓库自带的 `GITHUB_TOKEN` 和 `contents: write` 权限提交，不需要配置额外的 GitHub Token 或任何 EdgeOne Secret。若开启分支保护，需允许机器人按仓库规则写入 `main`，否则推送会失败；工作流不会绕过保护或强制覆盖提交。
 
