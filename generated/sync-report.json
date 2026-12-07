@@ -1,10 +1,10 @@
 {
-  "generatedAt": "2026-12-06T17:31:41.859Z",
+  "generatedAt": "2026-12-07T09:09:09.091Z",
   "limitBytes": 1000000000,
   "staticBudgetBytes": 983222784,
   "reservedBytes": 16777216,
-  "staticBytes": 806844994,
+  "staticBytes": 856911488,
   "mods": 60,
-  "resources": 5,
+  "resources": 6,
   "skipped": []
 }
