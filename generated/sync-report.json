@@ -1,9 +1,9 @@
 {
-  "generatedAt": "2026-12-13T13:57:55.769Z",
+  "generatedAt": "2026-12-14T06:51:14.538Z",
   "limitBytes": 1000000000,
   "staticBudgetBytes": 983222784,
   "reservedBytes": 16777216,
-  "staticBytes": 932269415,
+  "staticBytes": 932020923,
   "mods": 70,
   "resources": 7,
   "skipped": []
