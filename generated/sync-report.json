@@ -1,10 +1,18 @@
 {
-  "generatedAt": "2026-12-17T20:51:46.944Z",
+  "generatedAt": "2026-12-18T05:59:14.225Z",
   "limitBytes": 1000000000,
   "staticBudgetBytes": 983222784,
   "reservedBytes": 16777216,
-  "staticBytes": 933070817,
-  "mods": 72,
-  "resources": 7,
-  "skipped": []
+  "staticBytes": 625679697,
+  "mods": 73,
+  "resources": 9,
+  "skipped": [
+    {
+      "kind": "resource",
+      "id": "scheme-ae2e1d21-cea2-45fa-a16d-03af5cae0934",
+      "packageBytes": 672128131,
+      "versions": 3,
+      "reason": "capacity"
+    }
+  ]
 }
