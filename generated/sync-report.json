@@ -1,10 +1,10 @@
 {
-  "generatedAt": "2026-12-19T05:48:40.161Z",
+  "generatedAt": "2026-12-19T14:47:02.872Z",
   "limitBytes": 1000000000,
   "staticBudgetBytes": 983222784,
   "reservedBytes": 16777216,
-  "staticBytes": 645712102,
-  "mods": 73,
+  "staticBytes": 687888328,
+  "mods": 75,
   "resources": 9,
   "skipped": [
     {
@@ -12,6 +12,13 @@
       "id": "scheme-ae2e1d21-cea2-45fa-a16d-03af5cae0934",
       "packageBytes": 672128131,
       "versions": 3,
+      "reason": "capacity"
+    },
+    {
+      "kind": "resource",
+      "id": "Char.Deepseek",
+      "packageBytes": 298965609,
+      "versions": 2,
       "reason": "capacity"
     }
   ]
