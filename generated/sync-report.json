@@ -1,10 +1,10 @@
 {
-  "generatedAt": "2026-12-20T05:45:36.521Z",
+  "generatedAt": "2026-12-20T14:55:49.517Z",
   "limitBytes": 1000000000,
   "staticBudgetBytes": 983222784,
   "reservedBytes": 16777216,
-  "staticBytes": 687888328,
-  "mods": 75,
+  "staticBytes": 688627481,
+  "mods": 78,
   "resources": 9,
   "skipped": [
     {
@@ -17,8 +17,8 @@
     {
       "kind": "resource",
       "id": "Char.Deepseek",
-      "packageBytes": 298965609,
-      "versions": 2,
+      "packageBytes": 445704526,
+      "versions": 3,
       "reason": "capacity"
     }
   ]
